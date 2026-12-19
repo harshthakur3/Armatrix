@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { applyPlanEdit, optimizeOrder, UNITS } from '../lib/seamOrder.js'
 import { savePlan, validatePlan } from '../lib/parts.js'
 
 const DEFAULT_PLAN = { units: 'mm', upAxis: 'z', seams: [] }
@@ -10,7 +11,12 @@ const SAVE_DELAY_MS = 600
  * Mount with key={part.id} so switching parts starts from that part's saved plan.
  */
 export function usePlan(part) {
-  const [plan, setPlan] = useState(() => ({ ...DEFAULT_PLAN, ...part.plan }))
+  const [plan, setPlan] = useState(() => {
+    const initial = { ...DEFAULT_PLAN, autoOrder: !part.plan?.seams?.length, ...part.plan }
+    // Retire the old switch without changing previously saved weld paths.
+    delete initial.autoDirection
+    return initial
+  })
   const [saveState, setSaveState] = useState('saved') // 'saved' | 'saving' | 'error' | 'conflict'
   const [saveError, setSaveError] = useState(null)
   const [warnings, setWarnings] = useState([]) // [{ seam, message }]
@@ -61,12 +67,27 @@ export function usePlan(part) {
   }, [part.id, plan])
 
   // Every edit goes through here, so the "saving" status is set by the action itself.
-  const edit = useCallback((change) => {
+  const commit = useCallback((update) => {
     revision.current += 1
-    setPlan((current) => ({ ...current, ...change(current) }))
+    setPlan(update)
     setSaveState('saving')
   }, [])
 
+  const edit = useCallback(
+    (change) => commit((current) => applyPlanEdit(current, change(current))),
+    [commit],
+  )
+
+  // Run once on request. Avoid a redundant order search and a save on no change.
+  const optimizeDirections = useCallback(() => {
+    const seams = optimizeOrder(plan.seams, UNITS[plan.units], true)
+    if (seams !== plan.seams) commit((current) => ({ ...current, seams }))
+    return seams
+  }, [commit, plan.seams, plan.units])
+
+  const setAutoOrder = useCallback((autoOrder) => {
+    if (autoOrder !== plan.autoOrder) edit(() => ({ autoOrder }))
+  }, [edit, plan.autoOrder])
   const setUnits = useCallback((units) => edit(() => ({ units })), [edit])
   const setUpAxis = useCallback((upAxis) => edit(() => ({ upAxis })), [edit])
   const addSeams = useCallback((added) => edit(({ seams }) => ({ seams: [...seams, ...added] })), [edit])
@@ -103,6 +124,8 @@ export function usePlan(part) {
     saveState,
     saveError,
     warnings,
+    setAutoOrder,
+    optimizeDirections,
     setUnits,
     setUpAxis,
     addSeams,

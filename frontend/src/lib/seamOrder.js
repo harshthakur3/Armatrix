@@ -1,0 +1,205 @@
+import { weldPath } from './seams.js'
+
+export const UNITS = { mm: 1, cm: 10, m: 1000, in: 25.4 }
+export const EXACT_LIMIT = 16
+// Try every starting seam through 32 seams, then sample fewer starts.
+const GREEDY_BUDGET = 32 ** 3
+const EPSILON_MM = 1e-9
+
+// The exporter rounds path_mm to three decimals after applying trims.
+function pointMm(point, scale) {
+  return point.map((value) => Number((value * scale).toFixed(3)))
+}
+
+// Endpoints in the same STL frame and millimetres as the exported job.
+// An invalid trim can temporarily consume the whole path while editing.
+export function weldEnds(seam, scale) {
+  const { points, closed } = weldPath(seam, scale)
+  if (points.length < 2) return null
+  const start = pointMm(points[0], scale)
+  const end = closed ? start : pointMm(points.at(-1), scale)
+  return start.every(Number.isFinite) && end.every(Number.isFinite) ? { start, end } : null
+}
+
+function gap({ end }, { start }) {
+  return Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2])
+}
+
+function distance(route) {
+  let total = 0
+  for (let i = 1; i < route.length; i++) total += gap(route[i - 1], route[i])
+  return total
+}
+
+export function travelMm(seams, scale) {
+  const route = seams.map((seam) => weldEnds(seam, scale))
+  return route.includes(null) ? null : distance(route)
+}
+
+// Reverse the path without moving either physical trim or changing process settings.
+export function reverseSeam(seam) {
+  if (seam.closed) {
+    // A loop has a designated entry point, independent of winding direction.
+    return { ...seam, points: [seam.points[0], ...seam.points.slice(1).reverse()] }
+  }
+  const reversed = { ...seam, points: [...seam.points].reverse() }
+  if (seam.trim) {
+    const { start_mm = 0, end_mm = 0 } = seam.trim
+    reversed.trim = { start_mm: end_mm, end_mm: start_mm }
+  }
+  return reversed
+}
+
+// Minimize travel first, then changes to the user's weld directions on ties.
+function better(cost, flips, bestCost, bestFlips) {
+  if (Math.abs(cost - bestCost) <= EPSILON_MM) return flips < bestFlips
+  return cost < bestCost
+}
+
+// Held-Karp for an open route. Each bit represents one physical seam, while
+// the final state records both the seam and its direction. Taking either
+// direction consumes the same bit, so a weld can never be scheduled twice.
+function shortestPath(choices) {
+  const states = choices.flat()
+  const n = states.length
+  const bits = states.map((state) => 1 << state.index)
+  const costs = states.map((from) => states.map((to) => gap(from, to)))
+  const full = (1 << choices.length) - 1
+  const best = new Float64Array((full + 1) * n).fill(Infinity)
+  const parent = new Int8Array(best.length)
+  const flips = new Uint8Array(best.length)
+  const reversed = states.map((state) => state.reversed ? 1 : 0)
+  for (let i = 0; i < n; i++) {
+    const index = bits[i] * n + i
+    best[index] = 0
+    flips[index] = reversed[i]
+  }
+
+  for (let mask = 1; mask < full; mask++) {
+    for (let last = 0; last < n; last++) {
+      if (!(mask & bits[last])) continue
+      const current = mask * n + last
+      const cost = best[current]
+      for (let next = 0; next < n; next++) {
+        if (mask & bits[next]) continue
+        const index = (mask | bits[next]) * n + next
+        const candidate = cost + costs[last][next]
+        const count = flips[current] + reversed[next]
+        if (better(candidate, count, best[index], flips[index])) {
+          flips[index] = count
+          best[index] = candidate
+          parent[index] = last
+        }
+      }
+    }
+  }
+
+  const offset = full * n
+  let last = 0
+  for (let i = 1; i < n; i++) {
+    if (better(best[offset + i], flips[offset + i], best[offset + last], flips[offset + last])) last = i
+  }
+  const route = []
+  for (let mask = full; mask; ) {
+    route.push(states[last])
+    const previous = parent[mask * n + last]
+    mask ^= bits[last]
+    last = previous
+  }
+  return route.reverse()
+}
+
+// For a fixed sequence, find its best directions in linear time. A locally
+// attractive entry point can put the exit far from the following weld.
+function orient(sequence) {
+  let paths = sequence[0].map((state) => ({
+    state, cost: 0, flips: state.reversed ? 1 : 0, previous: null,
+  }))
+  for (let i = 1; i < sequence.length; i++) {
+    const [forward, reverse] = paths
+    paths = sequence[i].map((state) => {
+      const a = forward.cost + gap(forward.state, state)
+      const b = reverse ? reverse.cost + gap(reverse.state, state) : Infinity
+      const useReverse = reverse && better(b, reverse.flips, a, forward.flips)
+      const previous = useReverse ? reverse : forward
+      return { state, cost: useReverse ? b : a, flips: previous.flips + (state.reversed ? 1 : 0), previous }
+    })
+  }
+  const [a, b] = paths
+  return b && better(b.cost, b.flips, a.cost, a.flips) ? b : a
+}
+
+// For larger jobs, try the current sequence and nearest-neighbour sequences
+// from several starts. Re-optimize directions along each candidate.
+function greedyPath(choices) {
+  let best = orient(choices)
+  const n = choices.length
+  const trials = Math.min(n, Math.max(2, Math.floor(GREEDY_BUDGET / n ** 2)))
+  for (let i = 0; i < trials && best.cost > 0; i++) {
+    const start = Math.round(i * (n - 1) / (trials - 1))
+    for (const first of choices[start]) {
+      const remaining = new Set(choices)
+      remaining.delete(choices[start])
+      const sequence = [choices[start]]
+      let last = first
+      while (remaining.size) {
+        let nearest = null
+        let cost = Infinity
+        for (const options of remaining) {
+          for (const option of options) {
+            const d = gap(last, option)
+            if (!nearest || d < cost) {
+              nearest = option
+              cost = d
+            }
+          }
+        }
+        last = nearest
+        sequence.push(choices[last.index])
+        remaining.delete(choices[last.index])
+      }
+      const candidate = orient(sequence)
+      if (better(candidate.cost, candidate.flips, best.cost, best.flips)) best = candidate
+    }
+  }
+  const route = []
+  for (let path = best; path; path = path.previous) route.push(path.state)
+  return route.reverse()
+}
+
+export function optimizeOrder(seams, scale, allowReversal = false) {
+  if (seams.length < 2) return seams
+  const choices = []
+  for (const [index, seam] of seams.entries()) {
+    const ends = weldEnds(seam, scale)
+    if (!ends) return seams
+    const options = [{ index, ...ends }]
+    // A loop returns to its fixed entry point. Reversing it cannot save travel.
+    if (allowReversal && !seam.closed) {
+      options.push({ index, start: ends.end, end: ends.start, reversed: true })
+    }
+    choices.push(options)
+  }
+  const initial = distance(choices.map(([forward]) => forward))
+  if (!Number.isFinite(initial) || initial === 0) return seams
+  const route = choices.length <= EXACT_LIMIT ? shortestPath(choices) : greedyPath(choices)
+  if (distance(route) >= initial - EPSILON_MM) return seams
+  return route.map(({ index, reversed }) => reversed ? reverseSeam(seams[index]) : seams[index])
+}
+
+// Reorder atomically with the edit so autosave and export see the same list.
+// Parameter-only edits retain points and trim references and need no search.
+export function applyPlanEdit(current, changes) {
+  const next = { ...current, ...changes }
+  if (!next.autoOrder) return next
+  const geometryChanged =
+    !current.autoOrder ||
+    next.units !== current.units ||
+    next.seams.length !== current.seams.length ||
+    next.seams.some((seam, i) => {
+      const old = current.seams[i]
+      return seam.points !== old.points || seam.trim !== old.trim || seam.closed !== old.closed
+    })
+  if (geometryChanged) next.seams = optimizeOrder(next.seams, UNITS[next.units])
+  return next
+}

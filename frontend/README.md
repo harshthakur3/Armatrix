@@ -2,7 +2,7 @@
 
 The three main screens are **Landing → Parts list → Part workspace**, with a separate **Auth** screen. This guide maps each screen to its files and tells you where to make changes. For installation, see the [main README](../README.md); for API internals, see the [backend guide](../backend/README.md).
 
-Run `npm test` from `frontend/` to check seam picking against the bracket and pipe models in `test-parts/`.
+Run `npm test` from `frontend/` to check seam picking against the bracket and pipe models in `test-parts/`, plus ordering and export consistency.
 
 ## First: how the application starts
 
@@ -97,7 +97,7 @@ The viewer uses **demand rendering**: frames are requested for changes and while
 
 | File | What it does / important functions |
 | --- | --- |
-| [hooks/usePlan.js](src/hooks/usePlan.js) | Owns `plan`, warnings, save status/errors, and version. `edit` marks changes as saving; setters add/remove/update seams, change units/up-axis, apply params to all, or reorder via `moveSeam`. Validates on open; debounces saves **600 ms**. A promise queue serializes saves; revision guards prevent stale responses showing “Saved”. Sends `updated_at` through `If-Match`; 409 becomes `conflict`. Cleanup clears the pending timer. |
+| [hooks/usePlan.js](src/hooks/usePlan.js) | Owns `plan`, warnings, save status/errors, and version. `edit` marks changes as saving; setters add/remove/update seams, change units/up-axis, apply params to all, or reorder via `moveSeam` in Manual mode. In Auto, `lib/seamOrder.js` computes the sequence while preserving directions. The Optimize directions button runs a one-time joint search and saves the resulting paths. Validates on open; debounces saves **600 ms**. A promise queue serializes saves; revision guards prevent stale responses showing “Saved”. Sends `updated_at` through `If-Match`; 409 becomes `conflict`. Cleanup clears the pending timer. |
 | [SeamList.jsx](src/components/SeamList.jsx) + [CSS](src/components/SeamList.module.css) | Ordered IDs, trimmed lengths, loop/warning labels, selection, move/delete buttons. Calls parent callbacks; actual state changes are in `usePlan`. CSS owns rows/actions/selection appearance. |
 | [SeamEditor.jsx](src/components/SeamEditor.jsx) + [CSS](src/components/SeamEditor.module.css) | `NumberField`: numeric/null input and Shift+arrow steps. `setParam`/`setTrim`: emit updates. `applyPreset`: replace params. `reverse`: reverse points **and swap trims**. Hides MIG-only fields for TIG and trim controls for loops. Shows statistics/warnings; apply-to-all calls the parent with a 2-second confirmation. CSS owns inputs/grid/stats. |
 | [lib/weld.js](src/lib/weld.js) | `PARAM_FIELDS`: labels, units, step sizes, MIG-only visibility. `seamStats`: joint/trimmed length, time = length ÷ speed, MIG heat input = voltage × current ÷ speed ÷ 1000. `formatSeconds`: duration labels. Presets/validation ranges live in [backend weld.js](../backend/src/weld.js). |

@@ -277,6 +277,9 @@ export function weldPath(seam, scale) {
   const { start_mm = 0, end_mm = 0 } = seam.trim ?? {}
   if (seam.closed || (start_mm === 0 && end_mm === 0)) return seam
   const total = seamLength(seam)
+  if (start_mm < 0 || end_mm < 0 || total * scale - start_mm - end_mm <= 0) {
+    return { points: [], closed: false }
+  }
   return { points: cutPath(seam.points, start_mm / scale, total - end_mm / scale), closed: false }
 }
 

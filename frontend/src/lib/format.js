@@ -11,8 +11,12 @@ export function formatDate(iso) {
   return dateFormat.format(new Date(iso))
 }
 
+export function formatMmValue(value) {
+  return value.toLocaleString(undefined, { maximumFractionDigits: value < 10 ? 2 : 1 })
+}
+
 export function formatMm(value) {
-  return `${value.toLocaleString(undefined, { maximumFractionDigits: value < 10 ? 2 : 1 })} mm`
+  return `${formatMmValue(value)} mm`
 }
 
 export function formatBytes(bytes) {

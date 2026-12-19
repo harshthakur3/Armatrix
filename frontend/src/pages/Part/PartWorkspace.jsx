@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import ExportButton from '../../components/ExportButton.jsx'
 import SeamEditor from '../../components/SeamEditor.jsx'
@@ -16,6 +16,7 @@ import {
   seamLength,
   snapPoint,
 } from '../../lib/seams.js'
+import { UNITS } from '../../lib/seamOrder.js'
 import { describeGeometry } from '../../lib/stl.js'
 import { loadViewer } from '../loaders.js'
 import styles from './PartWorkspace.module.css'
@@ -43,9 +44,6 @@ const UP_AXES = [
   { id: 'y', label: 'Y up' },
 ]
 
-// What one unit in the file means, as a factor to millimetres.
-const UNITS = { mm: 1, cm: 10, m: 1000, in: 25.4 }
-
 const AXES = ['x', 'y', 'z']
 
 const SAVE_LABELS = { saved: 'Saved', saving: 'Saving…', error: 'Not saved', conflict: 'Not saved' }
@@ -66,6 +64,7 @@ const SHORTCUTS = [
   ['D', 'Draw path: click points, snaps to corners and edges'],
   ['Enter', 'Finish the drawn path (or double-click)'],
   ['Bksp', 'Remove the last drawn point'],
+  ['↑ ↓', 'Select previous or next seam in the list'],
   ['Del', 'Delete the selected seam'],
   ['Esc', 'Cancel drawing · clear selection'],
   ['Drag', 'Orbit · right-drag to pan · scroll to zoom'],
@@ -87,6 +86,8 @@ export default function PartWorkspace({ part }) {
     updateSeam,
     applyParamsToAll,
     moveSeam,
+    setAutoOrder,
+    optimizeDirections,
   } = usePlan(part)
   const info = useMemo(() => (stl.geometry ? describeGeometry(stl.geometry) : null), [stl.geometry])
 
@@ -114,6 +115,11 @@ export default function PartWorkspace({ part }) {
   // New seams start weld-ready with the default preset instead of empty parameters.
   const withDefaults = (seam) => (presets[0] ? { ...seam, params: { ...presets[0].params } } : seam)
   const selectedSeam = plan.seams.find((seam) => seam.id === selectedId) ?? null
+  const deleteSeam = useCallback((id) => {
+    removeSeam(id)
+    setSelectedId((current) => current === id ? null : current)
+  }, [removeSeam])
+
   // A counter makes repeated clicks on the same view re-fit the camera.
   const [command, setCommand] = useState({ view: 'iso', n: 0 })
   const setView = (view) => setCommand((current) => ({ view, n: current.n + 1 }))
@@ -177,8 +183,7 @@ export default function PartWorkspace({ part }) {
       if (key === 'Escape') return setDraft([])
     }
     if ((key === 'Delete' || key === 'Backspace') && selectedId) {
-      removeSeam(selectedId)
-      return setSelectedId(null)
+      return deleteSeam(selectedId)
     }
     if (key === 'Escape') return setSelectedId(null)
 
@@ -288,24 +293,22 @@ export default function PartWorkspace({ part }) {
           <Link to="/parts" className={`label ${styles.back}`}>
             ← All parts
           </Link>
-          <h1 className={styles.name}>{part.name}</h1>
-          <dl className={styles.facts}>
-            <div className={styles.factRow}>
-              <dt className="label">File</dt>
-              <dd>{formatBytes(part.size_bytes)}</dd>
+          <div className={styles.fileInfo}>
+            <h1 className={styles.name}>{part.name}</h1>
+            <div className={styles.metadata}>
+              <span>{formatBytes(part.size_bytes)}</span>
+              <time dateTime={part.created_at} title="Uploaded">{formatDate(part.created_at)}</time>
             </div>
-            <div className={styles.factRow}>
-              <dt className="label">Uploaded</dt>
-              <dd>{formatDate(part.created_at)}</dd>
-            </div>
-          </dl>
+          </div>
           <ExportButton part={part} saved={saveState === 'saved'} />
         </div>
 
-        <div className={styles.block}>
+        <div className={`${styles.block} ${styles.sequence}`}>
           <div className={styles.blockHead}>
-            <h2 className="label marked">Seams</h2>
-            <span className={`label ${styles.save}`} data-state={saveState} title={saveError ?? undefined}>
+            <h2 className="label marked">
+              Seams <span className={styles.count}>{plan.seams.length}</span>
+            </h2>
+            <span className={styles.save} role="status" data-state={saveState} title={saveError ?? undefined}>
               {SAVE_LABELS[saveState]}
             </span>
           </div>
@@ -321,17 +324,19 @@ export default function PartWorkspace({ part }) {
           ) : null}
           {info && !graph ? (
             <p className="callout">This mesh is too dense for edge picking (over {MAX_EDGE_TRIANGLES.toLocaleString()} triangles).</p>
-          ) : (
-            <SeamList
-              seams={plan.seams}
-              selectedId={selectedId}
-              scale={scale}
-              warnings={warnings}
-              onSelect={setSelectedId}
-              onMove={moveSeam}
-              onRemove={removeSeam}
-            />
-          )}
+          ) : null}
+          <SeamList
+            seams={plan.seams}
+            selectedId={selectedId}
+            scale={scale}
+            warnings={warnings}
+            onSelect={setSelectedId}
+            autoOrder={plan.autoOrder}
+            onAutoOrder={setAutoOrder}
+            onOptimizeDirections={optimizeDirections}
+            onMove={moveSeam}
+            onRemove={deleteSeam}
+          />
         </div>
 
         {selectedSeam ? (
