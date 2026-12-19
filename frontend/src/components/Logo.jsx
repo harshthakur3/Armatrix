@@ -1,11 +1,10 @@
 import { Link } from 'react-router'
-import logoUrl from '../assets/brand/logo-horizontal-sand.svg'
+import logoUrl from '../assets/brand/arcmatrix-sand.svg'
 
-// Light Sand horizontal logo from the asset pack; every surface in the app is dark.
 export default function Logo({ height = 28 }) {
   return (
-    <Link to="/" aria-label="Armatrix home">
-      <img src={logoUrl} alt="Armatrix" height={height} style={{ width: 'auto' }} />
+    <Link to="/" aria-label="Arcmatrix home" style={{ display: 'inline-flex', alignItems: 'center', minWidth: 0, height }}>
+      <img src={logoUrl} alt="Arcmatrix" height={height} style={{ width: 'auto', maxWidth: '100%', objectFit: 'contain' }} />
     </Link>
   )
 }
