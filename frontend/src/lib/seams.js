@@ -220,11 +220,34 @@ export function traceSeam(graph, startSegment, tolerance) {
   }))
 }
 
-// The seams a click on `segment` would add, leaving out any that are already in `seams`.
-export function newSeamsAt(graph, seams, segment, tolerance) {
-  return traceSeam(graph, segment, tolerance).filter(
-    ({ points }) => !findSeamNear(seams, midpoint(points[0], points[1]), tolerance),
-  )
+// Hover and click both resolve to one saved seam, one new path, or no target.
+// Cache only the last edge's geometry. The pointer and saved plan can change
+// independently while the cursor stays on the same edge.
+export function createEdgePicker(graph, tolerance) {
+  let lastSegment = -1
+  let pieces = []
+
+  return function pick(seams, point, radius) {
+    const segment = nearestSegment(graph, point, radius)
+    if (segment < 0) return null
+
+    const hit = closestPointOnSegment(graph, segment, point)
+    const saved = seams.find((seam) => passesNear(seam, hit, tolerance))
+    if (saved) return saved
+
+    if (segment !== lastSegment) {
+      pieces = traceSeam(graph, segment, tolerance)
+      lastSegment = segment
+    }
+
+    // Resolve the side of the rib before checking for duplicates. Filtering
+    // first could redirect a click on a saved section to the opposite side.
+    const piece = pieces.find((path) => passesNear(path, hit, tolerance))
+    if (!piece) return null
+    const [a, b] = piece.points
+    const mid = midpoint(a, b)
+    return seams.some((seam) => passesNear(seam, mid, tolerance)) ? null : piece
+  }
 }
 
 // The stretch of an open path between `start` and `end` (distances along it, in file units).
@@ -265,16 +288,12 @@ export function seamLength({ points, closed }) {
   return total
 }
 
-// Id of a saved seam whose path passes within `maxDistance` of `point`, else null.
-export function findSeamNear(seams, point, maxDistance) {
-  for (const seam of seams) {
-    const { points, closed } = seam
-    const count = closed ? points.length : points.length - 1
-    for (let i = 0; i < count; i++) {
-      if (distanceToSegment(point, points[i], points[(i + 1) % points.length]) < maxDistance) return seam.id
-    }
+function passesNear({ points, closed }, point, tolerance) {
+  const count = closed ? points.length : points.length - 1
+  for (let i = 0; i < count; i++) {
+    if (distanceToSegment(point, points[i], points[(i + 1) % points.length]) < tolerance) return true
   }
-  return null
+  return false
 }
 
 // S01, S02, ... never reusing a number, so ids stay stable after deletes.

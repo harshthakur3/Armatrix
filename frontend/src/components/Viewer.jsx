@@ -190,9 +190,9 @@ function Part({ geometry, info, graph, mode, upAxis, seams, scale, selectedId, p
             color={seam.id === selectedId ? COLORS.seamSelected : COLORS.seam}
           />
         ))}
-        {preview.map((seam, i) => (
-          <SeamPath key={i} points={seam.points} closed={seam.closed} radius={radius * 0.7} color={COLORS.preview} />
-        ))}
+        {preview && (
+          <SeamPath points={preview.points} closed={preview.closed} radius={radius * 0.7} color={COLORS.preview} />
+        )}
         {drawing ? <Drawing drawing={drawing} radius={radius} /> : null}
 
         <Axes info={info} />
