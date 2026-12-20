@@ -2,6 +2,8 @@
 
 The three main screens are **Landing → Parts list → Part workspace**, with a separate **Auth** screen. This guide maps each screen to its files and tells you where to make changes. For installation, see the [main README](../README.md); for API internals, see the [backend guide](../backend/README.md).
 
+Run `npm test` from `frontend/` to check seam picking against the bracket and pipe models in `test-parts/`, plus ordering and export consistency.
+
 ## First: how the application starts
 
 ```text
@@ -72,8 +74,8 @@ PartPage -> fetch part record -> PartWorkspace connects everything
 
 **In `PartWorkspace.jsx`, look for:**
 
-- `locate` + `hoverTarget`: find the nearby edge/existing seam and decide selection versus new-seam preview.
-- `handleHover` + `handlePick`: update preview/cursor; select a seam, trace new seams, or place a snapped draft point.
+- `locate` uses the same edge picker for hover and click. A hit returns a saved seam, one new section, or no target.
+- `handleHover` + `handlePick`: update preview/cursor; select a seam, add one seam, or place a snapped draft point.
 - `withDefaults` + `finishDraft`: apply the first fetched preset and finish a manually drawn open seam with at least two points.
 - `switchTool` + `onKeyDown`: clear drafts/hover, finish/undo/cancel, delete selection, switch **E/D** tools and **F/1–4** camera views. Typing/modifier shortcuts are ignored.
 - `VIEWS`, `TOOLS`, `MODES`, `SHORTCUTS`, `PICK_PIXELS`, `UNITS`: toolbar choices, keys, picking tolerance, unit scale. `command.n` lets repeated view clicks refit the camera.
@@ -83,7 +85,7 @@ PartPage -> fetch part record -> PartWorkspace connects everything
 | File | What it does / important functions |
 | --- | --- |
 | [lib/seams.js](src/lib/seams.js): graph/picking | `buildEdgeGraph` extracts feature edges, merges rounded duplicate vertices, and builds adjacency. `nearestSegment` finds the nearest edge, preferring a shorter edge for near ties. `closestPointOnSegment` projects onto it; `snapPoint` prioritizes corner → edge → surface. |
-| Same `seams.js`: tracing | `walk` follows the straightest unused connected edge. `traceSeam` follows both directions or detects a closed loop. `splitAroundParts` uses an edge-based heuristic to split around intersecting ribs; `newSeamsAt` filters existing seams. `findSeamNear` identifies saved seams; `nextSeamId` picks one above the highest currently present ID. |
+| Same `seams.js`: tracing | `walk` follows the straightest unused connected edge. `traceSeam` follows both directions or detects a closed loop. `splitAroundParts` uses an edge-based heuristic to split around intersecting ribs; `createEdgePicker` shares the last trace between hover and click, returning only the saved seam or new section under the pointer. `nextSeamId` picks one above the highest currently present ID. |
 | Same `seams.js`: path math | `seamLength` sums segment lengths including loop closure. `weldPath` applies open-seam trims; `cutPath` interpolates endpoints between vertices. Vector helpers (`sub`, `dot`, `len`, `unit`, `along`, `lerp`, `midpoint`, `distanceToSegment`) support this math. `FEATURE_ANGLE` and `MAX_TURN_COS` tune extraction/tracing. |
 | [components/Viewer.jsx](src/components/Viewer.jsx) | React Three Fiber canvas. `Part` draws mesh/edges and converts pointer hits to file coordinates; ignores clicks ending an orbit drag. `SeamPath` draws tubes/start markers; `SeamBead` shows trimmed welds; `Drawing` shows draft/cursor; `Axes`/`Floor` draw references. `Headlight` follows the camera. `Controls` handles OrbitControls, damping, view directions, fit, and zoom. Generated geometry/controls have cleanup handlers. |
 
@@ -95,7 +97,7 @@ The viewer uses **demand rendering**: frames are requested for changes and while
 
 | File | What it does / important functions |
 | --- | --- |
-| [hooks/usePlan.js](src/hooks/usePlan.js) | Owns `plan`, warnings, save status/errors, and version. `edit` marks changes as saving; setters add/remove/update seams, change units/up-axis, apply params to all, or reorder via `moveSeam`. Validates on open; debounces saves **600 ms**. A promise queue serializes saves; revision guards prevent stale responses showing “Saved”. Sends `updated_at` through `If-Match`; 409 becomes `conflict`. Cleanup clears the pending timer. |
+| [hooks/usePlan.js](src/hooks/usePlan.js) | Owns `plan`, warnings, save status/errors, and version. `edit` marks changes as saving; setters add/remove/update seams, change units/up-axis, apply params to all, or reorder via `moveSeam` in Manual mode. In Auto, `lib/seamOrder.js` computes the sequence while preserving directions. The Optimize directions button runs a one-time joint search and saves the resulting paths. Validates on open; debounces saves **600 ms**. A promise queue serializes saves; revision guards prevent stale responses showing “Saved”. Sends `updated_at` through `If-Match`; 409 becomes `conflict`. Cleanup clears the pending timer. |
 | [SeamList.jsx](src/components/SeamList.jsx) + [CSS](src/components/SeamList.module.css) | Ordered IDs, trimmed lengths, loop/warning labels, selection, move/delete buttons. Calls parent callbacks; actual state changes are in `usePlan`. CSS owns rows/actions/selection appearance. |
 | [SeamEditor.jsx](src/components/SeamEditor.jsx) + [CSS](src/components/SeamEditor.module.css) | `NumberField`: numeric/null input and Shift+arrow steps. `setParam`/`setTrim`: emit updates. `applyPreset`: replace params. `reverse`: reverse points **and swap trims**. Hides MIG-only fields for TIG and trim controls for loops. Shows statistics/warnings; apply-to-all calls the parent with a 2-second confirmation. CSS owns inputs/grid/stats. |
 | [lib/weld.js](src/lib/weld.js) | `PARAM_FIELDS`: labels, units, step sizes, MIG-only visibility. `seamStats`: joint/trimmed length, time = length ÷ speed, MIG heat input = voltage × current ÷ speed ÷ 1000. `formatSeconds`: duration labels. Presets/validation ranges live in [backend weld.js](../backend/src/weld.js). |
@@ -133,7 +135,7 @@ Redirect rules belong in **App.jsx**, form behavior in **AuthPage.jsx**, shared 
 | --- | --- |
 | [logo-horizontal-sand.svg](src/assets/brand/logo-horizontal-sand.svg) / [favicon.svg](public/favicon.svg) | In-page branding / browser-tab icon. |
 | [onest-latin.woff](src/assets/fonts/onest-latin.woff) / [42dot-sans-latin.woff](src/assets/fonts/42dot-sans-latin.woff) | Local heading/button and body fonts loaded by global CSS. |
-| [package.json](package.json) / [package-lock.json](package-lock.json) | Scripts/dependencies and exact npm resolution. React = UI, Router = navigation, Three.js/R3F = 3D, Supabase JS = data/auth. Commands: `dev`, `build`, `lint`, `preview`; Node 22.x. |
+| [package.json](package.json) / [package-lock.json](package-lock.json) | Scripts/dependencies and exact npm resolution. React = UI, Router = navigation, Three.js/R3F = 3D, Supabase JS = data/auth. Commands: `dev`, `build`, `lint`, `test`, `preview`; Node 22.x. |
 | [vite.config.js](vite.config.js) | React plugin and build checks for required environment values, valid HTTP(S) URLs, API base path, hosted HTTPS configuration. |
 | [vercel.json](vercel.json) | Rewrites nested routes to `index.html` for SPA direct links/refreshes. |
 | [.env.example](.env.example) / local `.env.local` | Supabase URL/publishable key and API base URL. `VITE_` values reach the browser bundle; never put service-role secrets here. |

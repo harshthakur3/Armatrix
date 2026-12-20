@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import ExportButton from '../../components/ExportButton.jsx'
 import SeamEditor from '../../components/SeamEditor.jsx'
@@ -10,15 +10,13 @@ import { formatBytes, formatDate, formatMm } from '../../lib/format.js'
 import { fetchPresets } from '../../lib/parts.js'
 import {
   buildEdgeGraph,
-  closestPointOnSegment,
-  findSeamNear,
+  createEdgePicker,
   MAX_EDGE_TRIANGLES,
-  nearestSegment,
-  newSeamsAt,
   nextSeamId,
   seamLength,
   snapPoint,
 } from '../../lib/seams.js'
+import { UNITS } from '../../lib/seamOrder.js'
 import { describeGeometry } from '../../lib/stl.js'
 import { loadViewer } from '../loaders.js'
 import styles from './PartWorkspace.module.css'
@@ -46,9 +44,6 @@ const UP_AXES = [
   { id: 'y', label: 'Y up' },
 ]
 
-// What one unit in the file means, as a factor to millimetres.
-const UNITS = { mm: 1, cm: 10, m: 1000, in: 25.4 }
-
 const AXES = ['x', 'y', 'z']
 
 const SAVE_LABELS = { saved: 'Saved', saving: 'Saving…', error: 'Not saved', conflict: 'Not saved' }
@@ -69,6 +64,7 @@ const SHORTCUTS = [
   ['D', 'Draw path: click points, snaps to corners and edges'],
   ['Enter', 'Finish the drawn path (or double-click)'],
   ['Bksp', 'Remove the last drawn point'],
+  ['↑ ↓', 'Select previous or next seam in the list'],
   ['Del', 'Delete the selected seam'],
   ['Esc', 'Cancel drawing · clear selection'],
   ['Drag', 'Orbit · right-drag to pan · scroll to zoom'],
@@ -90,6 +86,8 @@ export default function PartWorkspace({ part }) {
     updateSeam,
     applyParamsToAll,
     moveSeam,
+    setAutoOrder,
+    optimizeDirections,
   } = usePlan(part)
   const info = useMemo(() => (stl.geometry ? describeGeometry(stl.geometry) : null), [stl.geometry])
 
@@ -102,7 +100,7 @@ export default function PartWorkspace({ part }) {
   const [mode, setMode] = useState('edges')
   const [tool, setTool] = useState('pick')
   const [selectedId, setSelectedId] = useState(null)
-  // Pick tool: the edge under the cursor, and the saved seam at that spot (if any).
+  // Pick tool: a saved seam (with id) or a traced preview (without id).
   const [hover, setHover] = useState(null)
   // Draw tool: points placed so far, and the snapped point under the cursor.
   const [draft, setDraft] = useState([])
@@ -117,40 +115,27 @@ export default function PartWorkspace({ part }) {
   // New seams start weld-ready with the default preset instead of empty parameters.
   const withDefaults = (seam) => (presets[0] ? { ...seam, params: { ...presets[0].params } } : seam)
   const selectedSeam = plan.seams.find((seam) => seam.id === selectedId) ?? null
+  const deleteSeam = useCallback((id) => {
+    removeSeam(id)
+    setSelectedId((current) => current === id ? null : current)
+  }, [removeSeam])
+
   // A counter makes repeated clicks on the same view re-fit the camera.
   const [command, setCommand] = useState({ view: 'iso', n: 0 })
   const setView = (view) => setCommand((current) => ({ view, n: current.n + 1 }))
 
-  // How close (in file units) a point must be to a saved seam to count as on it.
-  const matchRadius = info ? info.maxDim * 0.001 : 0
+  const pickEdge = useMemo(
+    () => (graph ? createEdgePicker(graph, info.maxDim * 0.001) : null),
+    [graph, info],
+  )
 
-  // Which edge is under the pointer, and which saved seam (if any) runs through that spot.
-  // `sample` is { point, pixel }: the hit in file coordinates, and file units per screen pixel.
-  function locate(sample) {
-    const segment = graph && sample ? nearestSegment(graph, sample.point, sample.pixel * PICK_PIXELS) : -1
-    if (segment < 0) return null
-    const onEdge = closestPointOnSegment(graph, segment, sample.point)
-    return { segment, seamId: findSeamNear(plan.seams, onEdge, matchRadius) }
-  }
-
+  const locate = (sample) =>
+    sample && pickEdge ? pickEdge(plan.seams, sample.point, sample.pixel * PICK_PIXELS) : null
   const snap = (sample) => snapPoint(graph, sample.point, sample.pixel * PICK_PIXELS)
-
-  // What the cursor is over: a saved seam to select, or new seams shown as a preview.
-  const hoverTarget = useMemo(() => {
-    if (!hover) return null
-    if (plan.seams.some((seam) => seam.id === hover.seamId)) return { seamId: hover.seamId }
-    const preview = newSeamsAt(graph, plan.seams, hover.segment, matchRadius)
-    return preview.length ? { preview } : null
-  }, [hover, graph, plan.seams, matchRadius])
 
   function handleHover(sample) {
     if (tool === 'draw') return setCursor(sample ? snap(sample) : null)
-
-    const next = locate(sample)
-    // Keep the same state object while the cursor stays on one edge, so moving along it doesn't re-render.
-    setHover((current) =>
-      current?.segment === next?.segment && current?.seamId === next?.seamId ? current : next,
-    )
+    setHover(locate(sample))
   }
 
   function handlePick(sample) {
@@ -162,16 +147,12 @@ export default function PartWorkspace({ part }) {
 
     const target = locate(sample)
     if (!target) return setSelectedId(null)
-    if (target.seamId) return setSelectedId(target.seamId)
+    if (target.id) return setSelectedId(target.id)
 
-    // One click can add several seams (a joint split around a rib); give each the next free id.
-    const added = []
-    for (const seam of newSeamsAt(graph, plan.seams, target.segment, matchRadius)) {
-      added.push(withDefaults({ id: nextSeamId([...plan.seams, ...added]), ...seam }))
-    }
-    if (added.length === 0) return
-    addSeams(added)
-    setSelectedId(added[0].id)
+    const id = nextSeamId(plan.seams)
+    addSeams([withDefaults({ id, ...target })])
+    setHover(null)
+    setSelectedId(id)
   }
 
   // Turns the drawn points into a seam (needs at least two points).
@@ -202,8 +183,7 @@ export default function PartWorkspace({ part }) {
       if (key === 'Escape') return setDraft([])
     }
     if ((key === 'Delete' || key === 'Backspace') && selectedId) {
-      removeSeam(selectedId)
-      return setSelectedId(null)
+      return deleteSeam(selectedId)
     }
     if (key === 'Escape') return setSelectedId(null)
 
@@ -223,12 +203,12 @@ export default function PartWorkspace({ part }) {
   const looksTooSmall = info !== null && plan.units === 'mm' && info.maxDim < 10
 
   let status = info ? `${info.triangles.toLocaleString()} triangles · Grid ${formatMm(info.gridCell * scale)}` : ''
-  if (hoverTarget?.seamId) status = `Click to select ${hoverTarget.seamId}`
-  if (hoverTarget?.preview) {
-    const { preview } = hoverTarget
-    const total = preview.reduce((sum, seam) => sum + seamLength(seam), 0) * scale
-    const what = preview.length > 1 ? `${preview.length} seams` : 'seam'
-    status = `Click to add ${what} · ${formatMm(total)}${preview[0].closed ? ' · closed loop' : ''}`
+  const hoveredId = hover?.id && plan.seams.some((seam) => seam.id === hover.id) ? hover.id : null
+  const preview = hover?.id ? null : hover
+  if (hoveredId) status = `Click to select ${hoveredId}`
+  if (preview) {
+    const total = seamLength(preview) * scale
+    status = `Click to add seam · ${formatMm(total)}${preview.closed ? ' · closed loop' : ''}`
   }
   if (tool === 'draw') {
     const length = seamLength({ points: cursor ? [...draft, cursor.point] : draft, closed: false }) * scale
@@ -244,7 +224,7 @@ export default function PartWorkspace({ part }) {
       <section
         className={styles.viewport}
         aria-label="3D viewport"
-        data-picking={tool === 'draw' || hoverTarget ? 'true' : undefined}
+        data-picking={tool === 'draw' || hoveredId || preview ? 'true' : undefined}
       >
         {stl.status === 'ready' ? (
           <Suspense fallback={<p className={`label ${styles.overlay}`}>[ Preparing viewer ]</p>}>
@@ -258,7 +238,7 @@ export default function PartWorkspace({ part }) {
               seams={plan.seams}
               scale={scale}
               selectedId={selectedId}
-              preview={hoverTarget?.preview ?? []}
+              preview={preview}
               drawing={tool === 'draw' ? { points: draft, cursor } : null}
               onHover={handleHover}
               onPick={handlePick}
@@ -313,24 +293,22 @@ export default function PartWorkspace({ part }) {
           <Link to="/parts" className={`label ${styles.back}`}>
             ← All parts
           </Link>
-          <h1 className={styles.name}>{part.name}</h1>
-          <dl className={styles.facts}>
-            <div className={styles.factRow}>
-              <dt className="label">File</dt>
-              <dd>{formatBytes(part.size_bytes)}</dd>
+          <div className={styles.fileInfo}>
+            <h1 className={styles.name}>{part.name}</h1>
+            <div className={styles.metadata}>
+              <span>{formatBytes(part.size_bytes)}</span>
+              <time dateTime={part.created_at} title="Uploaded">{formatDate(part.created_at)}</time>
             </div>
-            <div className={styles.factRow}>
-              <dt className="label">Uploaded</dt>
-              <dd>{formatDate(part.created_at)}</dd>
-            </div>
-          </dl>
+          </div>
           <ExportButton part={part} saved={saveState === 'saved'} />
         </div>
 
-        <div className={styles.block}>
+        <div className={`${styles.block} ${styles.sequence}`}>
           <div className={styles.blockHead}>
-            <h2 className="label marked">Seams</h2>
-            <span className={`label ${styles.save}`} data-state={saveState} title={saveError ?? undefined}>
+            <h2 className="label marked">
+              Seams <span className={styles.count}>{plan.seams.length}</span>
+            </h2>
+            <span className={styles.save} role="status" data-state={saveState} title={saveError ?? undefined}>
               {SAVE_LABELS[saveState]}
             </span>
           </div>
@@ -346,17 +324,19 @@ export default function PartWorkspace({ part }) {
           ) : null}
           {info && !graph ? (
             <p className="callout">This mesh is too dense for edge picking (over {MAX_EDGE_TRIANGLES.toLocaleString()} triangles).</p>
-          ) : (
-            <SeamList
-              seams={plan.seams}
-              selectedId={selectedId}
-              scale={scale}
-              warnings={warnings}
-              onSelect={setSelectedId}
-              onMove={moveSeam}
-              onRemove={removeSeam}
-            />
-          )}
+          ) : null}
+          <SeamList
+            seams={plan.seams}
+            selectedId={selectedId}
+            scale={scale}
+            warnings={warnings}
+            onSelect={setSelectedId}
+            autoOrder={plan.autoOrder}
+            onAutoOrder={setAutoOrder}
+            onOptimizeDirections={optimizeDirections}
+            onMove={moveSeam}
+            onRemove={deleteSeam}
+          />
         </div>
 
         {selectedSeam ? (

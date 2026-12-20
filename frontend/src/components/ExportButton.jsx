@@ -33,11 +33,11 @@ export default function ExportButton({ part, saved }) {
 
   return (
     <>
-      <button type="button" className="btn btn-solid" onClick={handleExport} disabled={!saved || isPending}>
+      <button type="button" className="btn btn-solid btn-sm" onClick={handleExport} disabled={!saved || isPending}>
         {isPending ? 'Exporting…' : 'Export weld job'}
-        <span className="btn-arrow" aria-hidden="true">
-          ↓
-        </span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />
+        </svg>
       </button>
       {problems.length > 0 ? (
         <div className="callout" role="alert">

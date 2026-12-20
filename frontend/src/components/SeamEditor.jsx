@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { reverseSeam, weldEnds } from '../lib/seamOrder.js'
 import { formatMm } from '../lib/format.js'
 import { formatSeconds, PARAM_FIELDS, seamStats } from '../lib/weld.js'
 import Segmented from './Segmented.jsx'
@@ -49,6 +50,7 @@ export default function SeamEditor({ seam, seamCount, scale, presets, warnings, 
     return () => clearTimeout(timer)
   }, [appliedTo])
   const trim = seam.trim ?? { start_mm: 0, end_mm: 0 }
+  const ends = weldEnds(seam, scale)
   const stats = seamStats(seam, scale)
   const isMig = params.process !== 'TIG'
 
@@ -60,19 +62,24 @@ export default function SeamEditor({ seam, seamCount, scale, presets, warnings, 
     if (preset) onChange({ params: { ...preset.params } })
   }
 
-  // Flip which end the torch starts from; the trims swap ends with it.
-  function reverse() {
-    onChange({ points: [...seam.points].reverse(), trim: { start_mm: trim.end_mm, end_mm: trim.start_mm } })
-  }
-
   return (
     <div className={styles.editor}>
       <div className={styles.head}>
         <h3 className="label marked">{seam.id}</h3>
-        <button type="button" className={`label ${styles.reverse}`} onClick={reverse}>
+        <button type="button" className={`label ${styles.reverse}`} onClick={() => onChange(reverseSeam(seam))}>
           ⇄ Reverse
         </button>
       </div>
+
+      {ends && (
+        <div className={styles.endpoints}>
+          <span className="label">XYZ (mm)</span>
+          <span>Start</span>
+          <span>{ends.start.join(', ')}</span>
+          <span>End</span>
+          <span>{ends.end.join(', ')}</span>
+        </div>
+      )}
 
       <select className={styles.preset} value="" onChange={(event) => applyPreset(event.target.value)}>
         <option value="">Apply a preset…</option>
