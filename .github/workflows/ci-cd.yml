@@ -11,8 +11,93 @@ permissions:
   contents: read
 
 jobs:
+  tests:
+    name: ${{ matrix.app }} lint and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [frontend, backend]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ${{ matrix.app }}/package-lock.json
+      - run: npm ci --prefix ${{ matrix.app }}
+      - run: npm --prefix ${{ matrix.app }} run lint
+      - name: Tests and coverage
+        shell: bash
+        run: |
+          npm --prefix ${{ matrix.app }} run coverage | tee "$RUNNER_TEMP/tests.log"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          sed -n '/start of coverage report/,$p' "$RUNNER_TEMP/tests.log" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Dependency audit (advisory)
+        run: |
+          npm --prefix ${{ matrix.app }} audit --audit-level=high || echo "::warning::Review the ${{ matrix.app }} audit output for vulnerabilities or registry errors."
+      - name: Check formatting in changed source files (advisory)
+        if: matrix.app == 'frontend'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            BASE=HEAD^
+          fi
+          git diff --name-only -z --diff-filter=ACMR "$BASE" HEAD -- 'frontend/*' 'backend/*' |
+            grep -zE '\.(js|jsx|css)$' |
+            xargs -0 -r frontend/node_modules/.bin/prettier --check -- ||
+            echo "::warning::Review formatting on the files listed above."
+
+  database:
+    name: PostgreSQL ownership policies
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@v6
+      - run: psql -h localhost -U postgres -X -v ON_ERROR_STOP=1 -f backend/test/ownership.sql
+        env:
+          PGPASSWORD: ci-only
+
+  review:
+    name: Secrets and infrastructure
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan incoming commits for secrets
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}"; then
+            BASE=$(git rev-parse HEAD^)
+          fi
+          docker run --rm -v "$PWD:/repo:ro" -w /repo ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git --redact --log-opts="$BASE..HEAD" .
+      - name: Lint Dockerfile
+        run: docker run --rm -i ghcr.io/hadolint/hadolint:v2.15.1-debian hadolint --failure-threshold error - < Dockerfile
+      - name: Validate AWS template
+        run: |
+          pipx run --spec 'cfn-lint>=1,<2' cfn-lint --non-zero-exit-code error deploy/aws-stack.yml
+
   ci:
     name: Verify application
+    needs: [tests, database, review]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -25,13 +110,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            backend/package-lock.json
-      - run: npm ci --prefix frontend
-      - run: npm ci --prefix backend
-      - run: npm --prefix frontend run lint
-      - run: npm --prefix frontend test
+          cache-dependency-path: frontend/package-lock.json
       - name: Build and test production container
         run: |
           docker build -t armatrix-ci \
@@ -39,11 +118,39 @@ jobs:
             --build-arg VITE_SUPABASE_PUBLISHABLE_KEY \
             --build-arg VITE_API_URL .
           docker run -d --name armatrix-ci -p 127.0.0.1:3000:3000 armatrix-ci
-          trap 'docker logs armatrix-ci; docker rm -f armatrix-ci' EXIT
           curl --retry 20 --retry-delay 1 --retry-all-errors --max-time 5 --fail http://127.0.0.1:3000/health | jq -e '.status == "ok"'
           curl --fail http://127.0.0.1:3000/api/presets | jq -e '.presets'
           curl --fail http://127.0.0.1:3000/parts | grep -q '<div id="root"'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/missing)" = 404
+
+      - name: Browser tests against the production container
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium --only-shell
+          npm run e2e
+      - name: Scan image for high and critical vulnerabilities (advisory)
+        run: |
+          docker save armatrix-ci -o "$RUNNER_TEMP/image.tar"
+          if docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" ghcr.io/aquasecurity/trivy:0.77.0 \
+            image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --format json --no-progress > "$RUNNER_TEMP/trivy.json"; then
+            jq -r '.Results[]? | .Target as $target | .Vulnerabilities[]? |
+              [$target, .PkgName, .InstalledVersion, .Severity, .VulnerabilityID, (.FixedVersion // "no fix listed")] | @tsv' "$RUNNER_TEMP/trivy.json"
+            counts=$(jq -r '[.Results[]?.Vulnerabilities[]?.Severity] |
+              "High: \(map(select(. == "HIGH")) | length), critical: \(map(select(. == "CRITICAL")) | length)"' "$RUNNER_TEMP/trivy.json")
+            echo "### Trivy image scan" >> "$GITHUB_STEP_SUMMARY"
+            echo "$counts" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$counts" != "High: 0, critical: 0" ]]; then
+              echo "::warning::Image vulnerabilities detected. $counts. See the scan step for affected packages."
+            fi
+          else
+            echo "::warning::Trivy could not finish scanning the image."
+          fi
+      - name: Show container logs and clean up
+        if: always()
+        run: |
+          docker logs armatrix-ci || true
+          docker rm -f armatrix-ci || true
 
   deploy:
     name: Deploy to AWS

@@ -41,13 +41,21 @@ if (process.env.FRONTEND_DIST) {
 }
 
 // Unexpected errors: log the details, send a generic message (never leak internals).
-// Express recognises an error handler by its four arguments, so `next` stays even though unused.
-app.use((err, req, res, next) => {
-  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: { code: 'invalid_json', message: 'Request body must be valid JSON.' } })
-  if (err.type === 'entity.too.large') return res.status(413).json({ error: { code: 'body_too_large', message: 'The plan exceeds the 2 MB request limit.' } })
+// Express recognises an error handler by its four arguments.
+app.use((err, req, res, _next) => {
+  if (err.type === 'entity.parse.failed')
+    return res.status(400).json({ error: { code: 'invalid_json', message: 'Request body must be valid JSON.' } })
+  if (err.type === 'entity.too.large')
+    return res
+      .status(413)
+      .json({ error: { code: 'body_too_large', message: 'The plan exceeds the 2 MB request limit.' } })
   console.error(err)
   res.status(500).json({ error: { code: 'server_error', message: 'Something went wrong.' } })
 })
 
-const port = Number(process.env.PORT || 3000)
-app.listen(port, '0.0.0.0', () => console.log(`API running on http://localhost:${port}`))
+if (require.main === module) {
+  const port = Number(process.env.PORT || 3000)
+  app.listen(port, '0.0.0.0', () => console.log(`API running on http://localhost:${port}`))
+}
+
+module.exports = app
