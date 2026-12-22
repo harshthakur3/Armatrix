@@ -1,0 +1,264 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Armatrix EC2, HTTPS reverse proxy, ECR registry and GitHub Actions deployment role
+
+Parameters:
+  Domain:
+    Type: String
+    Description: Registered website hostname, without https:// or a path
+    AllowedPattern: '[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t3.micro, t3.small]
+  Ami:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  Network:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.40.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+  Gateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Network
+      InternetGatewayId: !Ref Gateway
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Network
+      CidrBlock: 10.40.1.0/24
+      MapPublicIpOnLaunch: true
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Network
+  InternetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref Routes
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref Gateway
+  SubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref Routes
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Public HTTP and HTTPS; administration via Systems Manager
+      VpcId: !Ref Network
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+
+  Registry:
+    Type: AWS::ECR::Repository
+    Properties:
+      EmptyOnDelete: true
+      ImageTagMutability: IMMUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep the last ten releases","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ReadReleaseImages
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource: !GetAtt Registry.Arn
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  Server:
+    Type: AWS::EC2::Instance
+    DependsOn: [InternetRoute, SubnetRoutes]
+    Properties:
+      ImageId: !Ref Ami
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!Ref WebSecurityGroup]
+      CreditSpecification: {CPUCredits: standard}
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 12
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: armatrix-production
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          dnf install -y docker
+          systemctl enable --now docker amazon-ssm-agent
+          mkdir -p /opt/armatrix
+          cat > /opt/armatrix/Caddyfile <<'CADDY'
+          ${Domain} {
+              reverse_proxy 127.0.0.1:3000
+          }
+          CADDY
+          docker run -d --name armatrix-proxy --restart unless-stopped --network host \
+            --log-opt max-size=10m --log-opt max-file=3 \
+            -v /opt/armatrix/Caddyfile:/etc/caddy/Caddyfile:ro \
+            -v armatrix-caddy-data:/data -v armatrix-caddy-config:/config caddy:2-alpine
+          cat > /opt/armatrix/deploy.sh <<'DEPLOY'
+          #!/bin/bash
+          set -euo pipefail
+          exec 9>/opt/armatrix/deploy.lock
+          flock -w 60 9
+          image="$1"
+          case "$image" in
+            '${Registry.RepositoryUri}:'*) ;;
+            *) echo 'Unexpected image repository' >&2; exit 1 ;;
+          esac
+          registry='${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}'
+          aws ecr get-login-password --region '${AWS::Region}' | docker login --username AWS --password-stdin "$registry"
+          docker pull "$image"
+          docker logout "$registry"
+
+          # Recover a previous container if a prior deployment was interrupted.
+          if docker container inspect armatrix-previous >/dev/null 2>&1; then
+            docker rm -f armatrix-app || true
+            docker rename armatrix-previous armatrix-app
+            docker start armatrix-app
+          fi
+          if docker container inspect armatrix-app >/dev/null 2>&1; then
+            docker stop armatrix-app
+            docker rename armatrix-app armatrix-previous
+          fi
+          rollback() {
+            docker logs --tail 50 armatrix-app || true
+            docker rm -f armatrix-app || true
+            if docker container inspect armatrix-previous >/dev/null 2>&1; then
+              docker rename armatrix-previous armatrix-app
+              docker start armatrix-app
+            fi
+          }
+          trap rollback EXIT
+          docker run -d --name armatrix-app --restart unless-stopped \
+            --log-opt max-size=10m --log-opt max-file=3 \
+            -p 127.0.0.1:3000:3000 "$image"
+          for attempt in {1..30}; do
+            if curl -fs http://127.0.0.1:3000/health >/dev/null && \
+               curl -fs http://127.0.0.1:3000/api/presets >/dev/null && \
+               curl -fs http://127.0.0.1:3000/parts | grep -q '<div id="root"'; then
+              trap - EXIT
+              docker rm armatrix-previous 2>/dev/null || true
+              docker image prune -af
+              echo "Deployed $image"
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+          DEPLOY
+          chmod 700 /opt/armatrix/deploy.sh
+
+  StaticIp:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+  StaticIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt StaticIp.AllocationId
+      InstanceId: !Ref Server
+
+  GitHubIdentityProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GitHubIdentityProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: repo:harshthakur3/Armatrix:ref:refs/heads/main
+      Policies:
+        - PolicyName: PublishAndDeploy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:CompleteLayerUpload
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:PutImage
+                  - ecr:BatchGetImage
+                Resource: !GetAtt Registry.Arn
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Server}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript
+              - Effect: Allow
+                Action: ssm:GetCommandInvocation
+                Resource: '*'
+
+Outputs:
+  AWSRegion:
+    Value: !Ref AWS::Region
+  InstanceId:
+    Value: !Ref Server
+  EcrRepository:
+    Value: !GetAtt Registry.RepositoryUri
+  GitHubRoleArn:
+    Value: !GetAtt GitHubDeployRole.Arn
+  PublicIP:
+    Value: !Ref StaticIp
+  PublicURL:
+    Value: !Sub https://${Domain}

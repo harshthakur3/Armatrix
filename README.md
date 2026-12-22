@@ -2,6 +2,8 @@
 
 A web app for uploading an STL part, selecting weld seams on its 3D model, setting MIG/TIG parameters, arranging the weld order, and downloading a JSON weld job.
 
+For the AWS deployment and GitHub Actions CI/CD setup, see the [AWS deployment guide](deploy/README.md).
+
 This guide starts from a fresh computer and a new Supabase project. The React frontend and Express API run locally; Supabase hosts authentication, PostgreSQL, and private STL storage. An internet connection is required. This setup does not require Docker, a local PostgreSQL installation, or the Supabase CLI.
 
 [Features](#features) · [Architecture](#architecture) · [Key design decisions](#key-design-decisions) · [Local setup](#requirements) · [Exported JSON schema](#exported-weld-job-json-schema) · [Troubleshooting](#troubleshooting)

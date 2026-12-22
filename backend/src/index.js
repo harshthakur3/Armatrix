@@ -1,6 +1,7 @@
 require('dotenv').config()
 const express = require('express')
 const cors = require('cors')
+const path = require('node:path')
 const routes = require('./routes')
 
 const app = express()
@@ -26,6 +27,18 @@ app.use(cors({ origin: allowedOrigins }))
 app.use(express.json({ limit: '2mb' }))
 app.get('/health', (req, res) => res.json({ status: 'ok' }))
 app.use('/api', routes)
+
+// The AWS container includes the Vite build. Standalone API deployments omit this setting.
+if (process.env.FRONTEND_DIST) {
+  const frontendDist = path.resolve(process.env.FRONTEND_DIST)
+  app.use('/api', (req, res) => res.status(404).json({ error: { code: 'not_found', message: 'Endpoint not found.' } }))
+  app.use(express.static(frontendDist))
+  app.get('/{*path}', (req, res) => {
+    if (!req.accepts('html') || path.extname(req.path)) return res.sendStatus(404)
+    res.set('Cache-Control', 'no-cache')
+    res.sendFile(path.join(frontendDist, 'index.html'))
+  })
+}
 
 // Unexpected errors: log the details, send a generic message (never leak internals).
 // Express recognises an error handler by its four arguments, so `next` stays even though unused.
