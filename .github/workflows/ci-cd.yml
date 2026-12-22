@@ -40,10 +40,10 @@ jobs:
             --build-arg VITE_API_URL .
           docker run -d --name armatrix-ci -p 127.0.0.1:3000:3000 armatrix-ci
           trap 'docker logs armatrix-ci; docker rm -f armatrix-ci' EXIT
-          curl --retry 20 --retry-delay 1 --retry-connrefused --fail http://localhost:3000/health
-          curl --fail http://localhost:3000/api/presets | jq -e '.presets'
-          curl --fail http://localhost:3000/parts | grep -q '<div id="root"'
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/api/missing)" = 404
+          curl --retry 20 --retry-delay 1 --retry-all-errors --max-time 5 --fail http://127.0.0.1:3000/health | jq -e '.status == "ok"'
+          curl --fail http://127.0.0.1:3000/api/presets | jq -e '.presets'
+          curl --fail http://127.0.0.1:3000/parts | grep -q '<div id="root"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/missing)" = 404
 
   deploy:
     name: Deploy to AWS
