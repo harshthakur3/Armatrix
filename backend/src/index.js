@@ -43,8 +43,12 @@ if (process.env.FRONTEND_DIST) {
 // Unexpected errors: log the details, send a generic message (never leak internals).
 // Express recognises an error handler by its four arguments.
 app.use((err, req, res, _next) => {
-  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: { code: 'invalid_json', message: 'Request body must be valid JSON.' } })
-  if (err.type === 'entity.too.large') return res.status(413).json({ error: { code: 'body_too_large', message: 'The plan exceeds the 2 MB request limit.' } })
+  if (err.type === 'entity.parse.failed')
+    return res.status(400).json({ error: { code: 'invalid_json', message: 'Request body must be valid JSON.' } })
+  if (err.type === 'entity.too.large')
+    return res
+      .status(413)
+      .json({ error: { code: 'body_too_large', message: 'The plan exceeds the 2 MB request limit.' } })
   console.error(err)
   res.status(500).json({ error: { code: 'server_error', message: 'Something went wrong.' } })
 })

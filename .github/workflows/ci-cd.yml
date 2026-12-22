@@ -132,9 +132,20 @@ jobs:
       - name: Scan image for high and critical vulnerabilities (advisory)
         run: |
           docker save armatrix-ci -o "$RUNNER_TEMP/image.tar"
-          docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" ghcr.io/aquasecurity/trivy:0.77.0 \
-            image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --no-progress ||
-            echo "::warning::Review the Trivy report for vulnerabilities or scanner errors."
+          if docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" ghcr.io/aquasecurity/trivy:0.77.0 \
+            image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --format json --no-progress > "$RUNNER_TEMP/trivy.json"; then
+            jq -r '.Results[]? | .Target as $target | .Vulnerabilities[]? |
+              [$target, .PkgName, .InstalledVersion, .Severity, .VulnerabilityID, (.FixedVersion // "no fix listed")] | @tsv' "$RUNNER_TEMP/trivy.json"
+            counts=$(jq -r '[.Results[]?.Vulnerabilities[]?.Severity] |
+              "High: \(map(select(. == "HIGH")) | length), critical: \(map(select(. == "CRITICAL")) | length)"' "$RUNNER_TEMP/trivy.json")
+            echo "### Trivy image scan" >> "$GITHUB_STEP_SUMMARY"
+            echo "$counts" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$counts" != "High: 0, critical: 0" ]]; then
+              echo "::warning::Image vulnerabilities detected. $counts. See the scan step for affected packages."
+            fi
+          else
+            echo "::warning::Trivy could not finish scanning the image."
+          fi
       - name: Show container logs and clean up
         if: always()
         run: |
