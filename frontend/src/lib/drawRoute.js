@@ -186,7 +186,7 @@ export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, 
     occluded(eye, target.set((2 * p.x) / width - 1, 1 - (2 * p.y) / height, p.z).applyMatrix4(inverse))
   const focused = Boolean(routes[selectedIndex])
   const dense = routes.length > 10
-  if (routes.length > 1) {
+  if (routes.length > 1 && moves.length) {
     const projected = moves.map((move) => {
       if (!move.reason || !move.points.length) return move
       const points = move.points.map((point) => point.map((value) => value / scale))

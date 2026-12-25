@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { formatMm, formatMmValue } from '../lib/format.js'
-import { EXACT_LIMIT, travelMm, travelSeconds } from '../lib/seamOrder.js'
+import { EXACT_LIMIT, travelSeconds } from '../lib/seamOrder.js'
 import { seamStats } from '../lib/weld.js'
 import Segmented from './Segmented.jsx'
 import styles from './SeamList.module.css'
@@ -86,7 +86,7 @@ function TravelComparison({ comparison, speed, onSpeedChange }) {
 // The plan's seams in weld order. `scale` converts file units to millimetres.
 function SeamList({
   seams, selectedId, scale, warnings, onSelect, onMove, onRemove,
-  autoOrder, onAutoOrder, onOptimizeDirections, comparison,
+  autoOrder, onAutoOrder, onOptimizeDirections, result,
 }) {
   const list = useRef(null)
   const [speed, setSpeed] = useState('')
@@ -113,12 +113,13 @@ function SeamList({
     onSelect(seams[next].id)
   }
 
-  const { lengths, total, travel } = useMemo(() => {
+  const comparison = result?.comparison
+  const travel = result?.total
+  const { lengths, total } = useMemo(() => {
     const lengths = seams.map((seam) => seamStats(seam, scale).weldLength)
     return {
       lengths,
       total: lengths.reduce((sum, length) => sum + length, 0),
-      travel: travelMm(seams, scale),
     }
   }, [seams, scale])
 
@@ -139,7 +140,7 @@ function SeamList({
           <button
             type="button"
             className={`btn btn-outline btn-sm ${styles.optimize}`}
-            disabled={travel === null || seams.length < 2 || seams.every((seam) => seam.closed)}
+            disabled={travel == null || seams.length < 2 || seams.every((seam) => seam.closed)}
             title="Optimize weld directions and order once. You can still reverse individual seams."
             onClick={onOptimizeDirections}
           >
@@ -147,20 +148,19 @@ function SeamList({
             Optimize directions
           </button>
         )}
-        {travel === null ? (
+        {result?.moves.some((move) => move.reason === 'trim') && (
           <p className="callout">Check seam trims to calculate travel.</p>
-        ) : (
-          <dl className={styles.metrics} aria-live="polite">
+        )}
+        <dl className={styles.metrics} aria-live="polite">
             <div>
               <dt className="label">Weld length</dt>
               <dd>{formatMmValue(total)} <span>mm</span></dd>
             </div>
-            <div title="Straight-line travel between welds, excluding home travel and obstacle clearance">
+            <div title="Verified travel between welds on the loaded STL, excluding home travel">
               <dt className="label">Travel</dt>
-              <dd>{formatMmValue(travel)} <span>mm</span></dd>
+              <dd>{!result ? 'Checking…' : Number.isFinite(travel) ? <>{formatMmValue(travel)} <span>mm</span></> : 'Unavailable'}</dd>
             </div>
-          </dl>
-        )}
+        </dl>
         {comparison && <TravelComparison comparison={comparison} speed={speed} onSpeedChange={setSpeed} />}
         {autoOrder && seams.length > EXACT_LIMIT && <span className={styles.note}>Approximate order</span>}
       </div>

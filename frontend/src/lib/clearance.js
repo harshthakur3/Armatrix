@@ -1,4 +1,4 @@
-import { Box3, DoubleSide, Ray, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, Box3, DoubleSide, Ray, Vector3 } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
 import { weldEnds } from './seamOrder.js'
 
@@ -8,6 +8,21 @@ const trees = new WeakMap()
 export function meshTree(geometry) {
   if (!trees.has(geometry)) trees.set(geometry, new MeshBVH(geometry, { indirect: true }))
   return trees.get(geometry)
+}
+
+// Send a copy to the worker without rebuilding or detaching the viewer's BVH.
+export function serializeMesh(geometry) {
+  return {
+    positions: geometry.attributes.position.array,
+    tree: MeshBVH.serialize(meshTree(geometry), { cloneBuffers: false }),
+  }
+}
+
+export function restoreMesh({ positions, tree }) {
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(positions, 3))
+  trees.set(geometry, MeshBVH.deserialize(tree, geometry, { setIndex: tree.index !== null }))
+  return geometry
 }
 
 const probe = new Vector3(1, 0.371, 0.157).normalize()
@@ -37,18 +52,36 @@ export function createInspector(geometry, scale, radius, engine) {
     const length = ray.direction.length()
     const tolerance = 0.001 / scale
     ray.direction.normalize()
-    if (length > 2 * tolerance && tree.raycastFirst(ray, DoubleSide,
-      mask & 1 ? tolerance : 0, length - (mask & 2 ? tolerance : 0))) return 'intersection'
+    if (
+      length > 2 * tolerance &&
+      tree.raycastFirst(ray, DoubleSide, mask & 1 ? tolerance : 0, length - (mask & 2 ? tolerance : 0))
+    )
+      return 'intersection'
 
-    bounds.makeEmpty().expandByPoint(ray.origin).expandByPoint(end).expandByScalar((radius + 0.001) / scale)
+    bounds
+      .makeEmpty()
+      .expandByPoint(ray.origin)
+      .expandByPoint(end)
+      .expandByScalar((radius + 0.001) / scale)
     let result = 0
     tree.shapecast({
       intersectsBounds: (box) => bounds.intersectsBox(box),
       intersectsTriangle: ({ a, b, c }) => {
-        const hit = engine.checkFace(...from, ...to,
-          a.x * scale, a.y * scale, a.z * scale,
-          b.x * scale, b.y * scale, b.z * scale,
-          c.x * scale, c.y * scale, c.z * scale, radius, mask)
+        const hit = engine.checkFace(
+          ...from,
+          ...to,
+          a.x * scale,
+          a.y * scale,
+          a.z * scale,
+          b.x * scale,
+          b.y * scale,
+          b.z * scale,
+          c.x * scale,
+          c.y * scale,
+          c.z * scale,
+          radius,
+          mask,
+        )
         result = Math.max(result, hit)
         return result === 2
       },
@@ -85,9 +118,9 @@ export function createRouter(geometry, scale, radius, module) {
   const engine = new WebAssembly.Instance(module, { env: { clearSegment } }).exports
   const inspect = createInspector(geometry, scale, radius, engine)
   const size = meshTree(geometry).getBoundingBox(new Box3()).getSize(new Vector3())
-  const spacing = Math.max(0.01, 1.5 * radius, scale * Math.max(size.x, size.y, size.z) / 12)
+  const spacing = Math.max(0.01, 1.5 * radius, (scale * Math.max(size.x, size.y, size.z)) / 12)
 
-  return (from, to) => {
+  function search(from, to) {
     const reason = inspect(from, to)
     if (!reason) return { reason, points: [from, to], length: pathLength([from, to]) }
 
@@ -96,6 +129,18 @@ export function createRouter(geometry, scale, radius, module) {
     const points = Array.from({ length: count }, (_, i) => Array.from(coordinates.subarray(i * 3, i * 3 + 3)))
     if (!verified(points, inspect)) return { reason, points: [], length: Infinity }
     return { reason, points, length: pathLength(points) }
+  }
+
+  // One cache per mesh, unit scale and combined radius. Keep directed
+  // keys because the grid may choose different paths on the return trip.
+  const cache = new Map()
+  return (from, to) => {
+    const key = from.join(',') + '>' + to.join(',')
+    if (!cache.has(key)) {
+      if (cache.size >= 65536) cache.delete(cache.keys().next().value)
+      cache.set(key, search(from, to))
+    }
+    return cache.get(key)
   }
 }
 

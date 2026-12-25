@@ -1,25 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { compareTravel, editPlanState, optimizeOrder, UNITS } from '../lib/seamOrder.js'
+import { geometryChanged, reverseSeam } from '../lib/seamOrder.js'
+import { useTravel } from './useTravel.js'
 import { savePlan, validatePlan } from '../lib/parts.js'
 
 const DEFAULT_PLAN = { units: 'mm', upAxis: 'z', seams: [] }
 const SAVE_DELAY_MS = 600
+
+function schedule(plan, settings, mode = plan.autoOrder ? 'order' : 'inspect') {
+  return {
+    plan, settings, result: null,
+    request: { seams: plan.seams, units: plan.units, settings, mode },
+  }
+}
 
 /**
  * The editable weld plan for one part. Each change is saved through the API shortly after,
  * which validates it and returns warnings (unusual or missing values) for the UI.
  * Mount with key={part.id} so switching parts starts from that part's saved plan.
  */
-export function usePlan(part) {
-  const [{ plan, comparison }, setPlanner] = useState(() => {
+export function usePlan(part, geometry, module) {
+  const [{ plan, settings, request, result }, setPlanner] = useState(() => {
     const initial = { ...DEFAULT_PLAN, autoOrder: !part.plan?.seams?.length, ...part.plan }
     // Retire the old switch without changing previously saved weld paths.
     delete initial.autoDirection
-    return { plan: initial, comparison: null }
+    return schedule(initial, { radius: '0', margin: '0' }, 'inspect')
   })
   const [saveState, setSaveState] = useState('saved') // 'saved' | 'saving' | 'error' | 'conflict'
   const [saveError, setSaveError] = useState(null)
   const [warnings, setWarnings] = useState([]) // [{ seam, message }]
+  const ordering = Boolean(geometry && request && request.mode !== 'inspect')
   const savedPlan = useRef(plan)
   // The version (updated_at) this window last saw; each save must match it or the API says 409.
   const version = useRef(part.updated_at)
@@ -33,6 +42,7 @@ export function usePlan(part) {
   }, [])
 
   useEffect(() => {
+    if (ordering) return
     const editedRevision = revision.current
     // Just opened: nothing to save, but ask the API for warnings straight away.
     if (plan === savedPlan.current) {
@@ -64,7 +74,7 @@ export function usePlan(part) {
       })
     }, SAVE_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [part.id, plan])
+  }, [part.id, plan, ordering])
 
   // Every edit goes through here, so the "saving" status is set by the action itself.
   const commit = useCallback((update) => {
@@ -74,21 +84,35 @@ export function usePlan(part) {
   }, [])
 
   const edit = useCallback(
-    (change) => commit((state) => editPlanState(state, change(state.plan))),
+    (change) => commit((state) => {
+      const next = { ...state.plan, ...change(state.plan) }
+      return geometryChanged(state.plan, next) ? schedule(next, state.settings) : { ...state, plan: next }
+    }),
     [commit],
   )
 
-  // Run once on request. Avoid a redundant order search and a save on no change.
-  const optimizeDirections = useCallback(() => {
-    const scale = UNITS[plan.units]
-    const seams = optimizeOrder(plan.seams, scale, true)
-    const comparison = compareTravel(plan.seams, seams, scale)
-    if (seams === plan.seams) {
-      setPlanner((state) => ({ ...state, comparison }))
-    } else {
-      commit(({ plan }) => ({ plan: { ...plan, seams }, comparison }))
+  useTravel(geometry, module, request, (completed, answer) => {
+    if (request !== completed) return
+    const apply = (state) => {
+      if (state.request !== completed) return state
+      let plan = state.plan
+      if (answer.order) {
+        const byId = new Map(plan.seams.map((seam) => [seam.id, seam]))
+        const seams = answer.order.map(({ id, reversed }) => reversed ? reverseSeam(byId.get(id)) : byId.get(id))
+        plan = { ...plan, seams }
+      }
+      return { ...state, plan, request: null, result: answer }
     }
-  }, [commit, plan.seams, plan.units])
+    if (answer.order) commit(apply)
+    else setPlanner(apply)
+  })
+
+  const optimizeDirections = useCallback(() => {
+    setPlanner((state) => schedule(state.plan, state.settings, 'directions'))
+  }, [])
+  const setSettings = useCallback((settings) => {
+    setPlanner((state) => schedule(state.plan, settings))
+  }, [])
 
   const setAutoOrder = useCallback((autoOrder) => {
     if (autoOrder !== plan.autoOrder) edit(() => ({ autoOrder }))
@@ -126,7 +150,9 @@ export function usePlan(part) {
 
   return {
     plan,
-    comparison,
+    result,
+    settings,
+    setSettings,
     saveState,
     saveError,
     warnings,

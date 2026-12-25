@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import engineUrl from '../../lib/armvector.wasm?url'
-import { createRouter, travelMoves } from '../../lib/clearance.js'
 import Clearance from '../../components/Clearance.jsx'
 import ExportButton from '../../components/ExportButton.jsx'
 import SeamEditor from '../../components/SeamEditor.jsx'
@@ -80,7 +79,9 @@ export default function PartWorkspace({ part }) {
   const stl = useStl(part.file_path)
   const {
     plan,
-    comparison,
+    result,
+    settings,
+    setSettings,
     saveState,
     saveError,
     warnings,
@@ -93,7 +94,7 @@ export default function PartWorkspace({ part }) {
     moveSeam,
     setAutoOrder,
     optimizeDirections,
-  } = usePlan(part)
+  } = usePlan(part, stl.geometry, engine)
   const info = useMemo(() => (stl.geometry ? describeGeometry(stl.geometry) : null), [stl.geometry])
 
   // Feature edges as a graph: what the viewer draws and what seams are traced along.
@@ -208,12 +209,7 @@ export default function PartWorkspace({ part }) {
   }, [])
 
   const scale = UNITS[plan.units]
-  const [settings, setSettings] = useState({ radius: '0', margin: '0' })
-  const valid = Object.values(settings).every((value) => value !== '' && Number(value) >= 0)
-  const radius = valid ? Number(settings.radius) + Number(settings.margin) : NaN
-  const route = useMemo(() => engine && stl.geometry && Number.isFinite(radius)
-    ? createRouter(stl.geometry, scale, radius, engine) : null, [stl.geometry, scale, radius])
-  const moves = useMemo(() => route ? travelMoves(plan.seams, scale, route) : [], [plan.seams, scale, route])
+  const moves = result?.moves ?? []
   const looksTooSmall = info !== null && plan.units === 'mm' && info.maxDim < 10
 
   let status = info ? `${info.triangles.toLocaleString()} triangles · Grid ${formatMm(info.gridCell * scale)}` : ''
@@ -297,7 +293,7 @@ export default function PartWorkspace({ part }) {
                   type="button"
                   className={`label ${styles.routeButton}`}
                   aria-pressed={showRoute}
-                  title="Weld route · circle starts, square ends, dashed lines show travel"
+                  title="Weld route · circle starts, square ends, teal direct travel, amber detour, red unavailable"
                   onClick={() => setShowRoute((visible) => !visible)}
                 >
                   <svg width="28" height="14" viewBox="0 0 28 14" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -367,13 +363,13 @@ export default function PartWorkspace({ part }) {
             autoOrder={plan.autoOrder}
             onAutoOrder={setAutoOrder}
             onOptimizeDirections={optimizeDirections}
-            comparison={comparison}
+            result={result}
             onMove={moveSeam}
             onRemove={deleteSeam}
           />
         </div>
 
-        {info && <Clearance settings={settings} onChange={setSettings} moves={moves} ready={Boolean(route)} />}
+        {info && <Clearance settings={settings} onChange={setSettings} moves={moves} ready={!result?.error} pending={!result} failed={result?.failed} />}
 
         {selectedSeam ? (
           <div className={styles.block}>

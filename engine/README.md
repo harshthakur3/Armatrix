@@ -5,6 +5,16 @@ Armatrix owns loading and indexing the triangles. The engine checks finite
 segments against candidates. The renderer's camera and up axis never enter
 these calculations.
 
+## Native tests
+
+Run from this directory using GCC or Clang. The test executable exits
+successfully when all assertions pass.
+
+```sh
+g++ -std=c++17 -Wall -Wextra -pedantic test.cpp -o engine-test
+./engine-test
+```
+
 ## Development
 
 Edit this folder, then copy the sources into Armatrix/engine for a pinned
@@ -40,3 +50,16 @@ heuristic. The occupancy test and each edge use the same clearance predicate.
 Grid::simplify skips points only when the resulting segment passes.
 The host copies and rechecks the result. A zero count means the bounded
 search found no verified path. Coarse cells can miss narrow passages.
+
+## Browser integration
+
+Armatrix sends the mesh BVH to a worker and instantiates the WebAssembly
+module there. The worker provides clearSegment, which calls checkFace on
+candidate triangles. Each findPath call overwrites the previous waypoint
+buffer. Copy the returned count of XYZ triples before the next call.
+
+The application caches directed routes by endpoint pair within one mesh,
+scale and effective radius. Its ordering algorithms use the resulting
+lengths. Unavailable edges cost infinity. Keep the weld job separate from
+these transient predictions. Tests in frontend/test/clearance.test.js
+exercise the compiled interface against a real bracket.

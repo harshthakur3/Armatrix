@@ -25,15 +25,15 @@ function gap({ end }, { start }) {
   return Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2])
 }
 
-function distance(route) {
+function distance(route, cost) {
   let total = 0
-  for (let i = 1; i < route.length; i++) total += gap(route[i - 1], route[i])
+  for (let i = 1; i < route.length; i++) total += cost(route[i - 1], route[i])
   return total
 }
 
-export function travelMm(seams, scale) {
+export function travelMm(seams, scale, cost = gap) {
   const route = seams.map((seam) => weldEnds(seam, scale))
-  return route.includes(null) ? null : distance(route)
+  return route.includes(null) ? null : distance(route, cost)
 }
 
 // Reverse the path without moving either physical trim or changing process settings.
@@ -59,11 +59,11 @@ function better(cost, flips, bestCost, bestFlips) {
 // Held-Karp for an open route. Each bit represents one physical seam, while
 // the final state records both the seam and its direction. Taking either
 // direction consumes the same bit, so a weld can never be scheduled twice.
-function shortestPath(choices) {
+function shortestPath(choices, transition) {
   const states = choices.flat()
   const n = states.length
   const bits = states.map((state) => 1 << state.index)
-  const costs = states.map((from) => states.map((to) => gap(from, to)))
+  const costs = states.map((from) => states.map((to) => from.index === to.index ? Infinity : transition(from, to)))
   const full = (1 << choices.length) - 1
   const best = new Float64Array((full + 1) * n).fill(Infinity)
   const parent = new Int8Array(best.length)
@@ -99,6 +99,7 @@ function shortestPath(choices) {
   for (let i = 1; i < n; i++) {
     if (better(best[offset + i], flips[offset + i], best[offset + last], flips[offset + last])) last = i
   }
+  if (!Number.isFinite(best[offset + last])) return null
   const route = []
   for (let mask = full; mask; ) {
     route.push(states[last])
@@ -111,15 +112,15 @@ function shortestPath(choices) {
 
 // For a fixed sequence, find its best directions in linear time. A locally
 // attractive entry point can put the exit far from the following weld.
-function orient(sequence) {
+function orient(sequence, transition) {
   let paths = sequence[0].map((state) => ({
     state, cost: 0, flips: state.reversed ? 1 : 0, previous: null,
   }))
   for (let i = 1; i < sequence.length; i++) {
     const [forward, reverse] = paths
     paths = sequence[i].map((state) => {
-      const a = forward.cost + gap(forward.state, state)
-      const b = reverse ? reverse.cost + gap(reverse.state, state) : Infinity
+      const a = forward.cost + transition(forward.state, state)
+      const b = reverse ? reverse.cost + transition(reverse.state, state) : Infinity
       const useReverse = reverse && better(b, reverse.flips, a, forward.flips)
       const previous = useReverse ? reverse : forward
       return { state, cost: useReverse ? b : a, flips: previous.flips + (state.reversed ? 1 : 0), previous }
@@ -131,8 +132,8 @@ function orient(sequence) {
 
 // For larger jobs, try the current sequence and nearest-neighbour sequences
 // from several starts. Re-optimize directions along each candidate.
-function greedyPath(choices) {
-  let best = orient(choices)
+function greedyPath(choices, transition) {
+  let best = orient(choices, transition)
   const n = choices.length
   const trials = Math.min(n, Math.max(2, Math.floor(GREEDY_BUDGET / n ** 2)))
   for (let i = 0; i < trials && best.cost > 0; i++) {
@@ -147,27 +148,30 @@ function greedyPath(choices) {
         let cost = Infinity
         for (const options of remaining) {
           for (const option of options) {
-            const d = gap(last, option)
+            const d = transition(last, option)
             if (!nearest || d < cost) {
               nearest = option
               cost = d
             }
           }
         }
+        if (!Number.isFinite(cost)) break
         last = nearest
         sequence.push(choices[last.index])
         remaining.delete(choices[last.index])
       }
-      const candidate = orient(sequence)
+      if (remaining.size) continue
+      const candidate = orient(sequence, transition)
       if (better(candidate.cost, candidate.flips, best.cost, best.flips)) best = candidate
     }
   }
+  if (!Number.isFinite(best.cost)) return null
   const route = []
   for (let path = best; path; path = path.previous) route.push(path.state)
   return route.reverse()
 }
 
-export function optimizeOrder(seams, scale, allowReversal = false) {
+export function optimizeOrder(seams, scale, allowReversal = false, transition = gap) {
   if (seams.length < 2) return seams
   const choices = []
   for (const [index, seam] of seams.entries()) {
@@ -180,18 +184,20 @@ export function optimizeOrder(seams, scale, allowReversal = false) {
     }
     choices.push(options)
   }
-  const initial = distance(choices.map(([forward]) => forward))
-  if (!Number.isFinite(initial) || initial === 0) return seams
-  const route = choices.length <= EXACT_LIMIT ? shortestPath(choices) : greedyPath(choices)
-  if (distance(route) >= initial - EPSILON_MM) return seams
+  const initial = distance(choices.map(([forward]) => forward), transition)
+  // An unavailable edge can be replaced. Overflow in the legacy Euclidean
+  // metric is invalid input and must never cause an edit.
+  if ((transition === gap && !Number.isFinite(initial)) || Number.isNaN(initial) || initial === 0) return seams
+  const route = choices.length <= EXACT_LIMIT ? shortestPath(choices, transition) : greedyPath(choices, transition)
+  if (!route || distance(route, transition) >= initial - EPSILON_MM) return seams
   return route.map(({ index, reversed }) => reversed ? reverseSeam(seams[index]) : seams[index])
 }
 
 // Compare the same trimmed geometry immediately before and after a single search.
-export function compareTravel(before, after, scale) {
+export function compareTravel(before, after, scale, transition = gap) {
   if (before.length < 2) return null
-  const beforeMm = travelMm(before, scale)
-  const afterMm = before === after ? beforeMm : travelMm(after, scale)
+  const beforeMm = travelMm(before, scale, transition)
+  const afterMm = before === after ? beforeMm : travelMm(after, scale, transition)
   if (!Number.isFinite(beforeMm) || !Number.isFinite(afterMm)) return null
 
   const originals = new Map(before.map((seam) => [seam.id, seam]))
@@ -215,20 +221,21 @@ export function travelSeconds(distanceMm, speedMmS) {
   return Number.isFinite(seconds) ? seconds : null
 }
 
-// Keep the comparison outside the saved plan. A new seam or trim belongs in
-// both measurements so its own length never counts as an optimization gain.
-export function editPlanState({ plan, comparison }, changes) {
-  const next = { ...plan, ...changes }
-  if (!next.autoOrder) return { plan: next, comparison: null }
-  const geometryChanged =
-    !plan.autoOrder ||
+// Process parameter edits leave the transition graph unchanged.
+export function geometryChanged(plan, next) {
+  return next.autoOrder !== plan.autoOrder ||
     next.units !== plan.units ||
     next.seams.length !== plan.seams.length ||
     next.seams.some((seam, i) => {
       const old = plan.seams[i]
       return seam.points !== old.points || seam.trim !== old.trim || seam.closed !== old.closed
     })
-  if (!geometryChanged) return { plan: next, comparison }
+}
+
+export function editPlanState({ plan, comparison }, changes) {
+  const next = { ...plan, ...changes }
+  if (!next.autoOrder) return { plan: next, comparison: null }
+  if (!geometryChanged(plan, next)) return { plan: next, comparison }
 
   const scale = UNITS[next.units]
   const seams = optimizeOrder(next.seams, scale)

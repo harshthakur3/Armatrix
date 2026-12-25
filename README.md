@@ -116,15 +116,21 @@ Saved points remain in the STL's original coordinate system. Centering the model
 
 Row 01 welds first. Seam IDs stay with their geometry when the sequence changes. Select a row to see its trimmed start and end in millimetres.
 
-- **Auto** recalculates order when you add, delete, reverse or trim a seam, or change file units. It preserves each chosen direction.
+- **Auto** recalculates order when you add, delete, reverse or trim a seam, or change file units or clearance. It preserves each chosen direction.
 - **Optimize directions** runs once in Auto. It considers both directions of each open seam and swaps the trims when reversing it. Loops retain their entry point and winding direction.
 - **Manual** lets you set the sequence with the arrows. You can reverse individual seams in either mode. Reversing a loop changes its winding and keeps the same entry point.
 
 New plans start in Auto. Existing plans without a saved `autoOrder` setting keep their original order in Manual. The mode, sequence and paths are saved together.
 
-Travel is the sum of straight-line gaps from each trimmed end to the next trimmed start, using the export precision of 0.001 mm. A closed loop ends where it starts. Up to 16 seams, Held–Karp dynamic programming finds the shortest open route with free first and last seams. Larger jobs use a multi-start nearest-neighbour approximation with optimal directions for each candidate sequence when requested. Ties favor fewer reversals, and the current route stays unchanged unless travel decreases.
+Travel is the sum of verified connections from each trimmed end to the next trimmed start, using the export precision of 0.001 mm. A closed loop ends where it starts. Up to 16 seams, Held–Karp dynamic programming finds the shortest open route with free first and last seams. Larger jobs use a multi-start nearest-neighbour approximation with optimal directions for each candidate sequence when requested. Ties favor fewer reversals, and the current route stays unchanged unless travel decreases.
 
-This is a geometric estimate of travel between welds. It excludes the approach from home, final return, retraction, obstacle clearance, robot joint motion and thermal constraints. Verify the sequence and connecting motions in the robot's motion planner before running a job.
+### Torch clearance and travel
+
+Open **Torch clearance** in the inspector and enter the torch radius and safety margin in millimetres. Both start at zero for intersection-only checks and reset when leaving the part. The required clearance is their sum. The Route overlay shows direct travel in teal, verified detours in amber and unavailable connections in red. The inspector lists the affected seams, reason and detour length. Invalid trims suspend routing for the affected pair.
+
+The planner shares the viewer's mesh index with a worker. The [Armvector C++ engine](engine/README.md) checks finite segments and searches a bounded grid for detours. Actual weld contacts have a limited approach and departure allowance. The optimizer uses directed verified lengths and excludes unavailable connections. A failed search retains the current sequence. A coarse grid may miss a feasible route. Loading a saved plan checks its route without changing its order.
+
+The app saves the chosen order and weld directions. Waypoints and clearance settings remain local to the workspace and are excluded from the weld JSON. A travel warning does not block weld export. The check covers the loaded STL only and assumes valid mesh topology. Validate arm motion, fixtures, reachability, joint limits, self-collision and home moves separately before running a job.
 
 The JSON is a general job format for a project demo. It can be input to a controller integration, but the app does not generate a calibrated robot program or a complete torch pose and motion trajectory.
 
@@ -292,7 +298,7 @@ Keep both terminals running. To stop a server, press **Ctrl+C** in its terminal.
 2. Upload a non-empty `.stl` file of up to **50 MB**. Binary and ASCII STL are supported. If `test-parts` was supplied, start with `t-joint.stl` or `l-bracket-gusset.stl`.
 3. Open the part and confirm that the 3D model loads. Check **File units** and **Up axis**, since STL files do not declare their units.
 4. Use **Pick edge** to add a seam, or **Draw path** to click at least two points and press Enter. Select the seam to edit its parameters or apply a preset.
-5. In **Weld order**, choose **Auto** to minimize straight-line travel between welds, or **Manual** to use the arrows. Reverse a weld or edit its trims to change its endpoints. Changes auto-save after a **600 ms** pause. Wait for **Saved**, then reopen or refresh the part to check persistence.
+5. In **Weld order**, choose **Auto** to minimize verified travel between welds, or **Manual** to use the arrows. Reverse a weld or edit its trims to change its endpoints. Changes auto-save after a **600 ms** pause. Wait for **Saved**, then reopen or refresh the part to check persistence.
 6. Click **Export weld job** to download `<part-name>-weld-job.json`. Export requires at least one seam and complete process parameters. The UI lists any blocking problems; unusual parameter values can produce warnings without blocking export.
 
 The JSON uses export schema `1.0` and contains the job format version, generation timestamp, part ID/name, original file units, up axis, coordinate frame (`stl_part`), and ordered seams. Each seam includes its ID, sequence, MIG/TIG process, closed-loop flag, trimmed `path_mm`, and process parameters. Numeric field names state their units, such as `current_a`, `travel_speed_mm_s`, and `work_angle_deg`. Paths are always exported in millimetres even when the part's original `source_units` differ. Length, time, and heat-input statistics are displayed in the app rather than included in the job.

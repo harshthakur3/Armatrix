@@ -6,7 +6,7 @@ const reasons = {
   trim: 'Check seam trims',
 }
 
-export default function Clearance({ settings, onChange, moves, ready }) {
+export default function Clearance({ settings, onChange, moves, ready, pending, failed }) {
   const required = Number(settings.radius) + Number(settings.margin)
   const warnings = moves.filter((move) => move.reason)
   return (
@@ -15,24 +15,40 @@ export default function Clearance({ settings, onChange, moves, ready }) {
       {Object.entries({ radius: 'Torch radius', margin: 'Safety margin' }).map(([key, label]) => (
         <label className={styles.field} key={key}>
           <span className="label">{label} (mm)</span>
-          <input type="number" min="0" step="any" value={settings[key]}
-            onChange={(event) => onChange({ ...settings, [key]: event.target.value })} />
+          <input
+            type="number"
+            min="0"
+            step="any"
+            value={settings[key]}
+            onChange={(event) => onChange({ ...settings, [key]: event.target.value })}
+          />
         </label>
       ))}
       <div aria-live="polite" className={styles.clearance}>
-        {!ready ? <p className="callout">Travel unchecked. Check the engine and enter non-negative values.</p> : (
+        {failed && <p className="callout">No complete route found. Kept the current order and directions.</p>}
+        {pending ? (
+          <p>Checking travel…</p>
+        ) : !ready ? (
+          <p className="callout">Travel unchecked. Check the engine and enter non-negative values.</p>
+        ) : (
           <>
-            <p>{Number(required.toFixed(6))} mm required · STL only</p>
+            <p>
+              {required === 0 ? 'Intersection checks only' : `${Number(required.toPrecision(8))} mm required`} · STL
+              only
+            </p>
             {warnings.length === 0 && moves.length > 0 && <p>No blocked moves detected.</p>}
             {warnings.map(({ fromId, toId, reason, length }) => (
-              <p className="callout" key={fromId}>{fromId} → {toId} · {reasons[reason]} · {Number.isFinite(length)
-                ? `Detour ${length.toFixed(2)} mm`
-                : 'Travel unavailable'}</p>
+              <p className="callout" key={fromId}>
+                {fromId} → {toId} · {reasons[reason]} ·{' '}
+                {Number.isFinite(length) ? `Detour ${length.toFixed(2)} mm` : 'Travel unavailable'}
+              </p>
             ))}
           </>
         )}
       </div>
-      <p className={styles.muted}>Session settings. Robot motion requires separate validation.</p>
+      <p className={styles.muted}>
+        Settings reset on exit. Travel is excluded from weld export. Validate robot motion separately.
+      </p>
     </section>
   )
 }

@@ -3,7 +3,17 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { BoxGeometry, PlaneGeometry } from 'three'
 import { STLLoader } from 'three/addons/loaders/STLLoader.js'
-import { createInspector, createRouter, meshTree, travelMoves, verified } from '../src/lib/clearance.js'
+import { planTravel, travelPosition } from '../src/lib/travelPlan.js'
+import { travelMm } from '../src/lib/seamOrder.js'
+import {
+  restoreMesh,
+  serializeMesh,
+  createInspector,
+  createRouter,
+  meshTree,
+  travelMoves,
+  verified,
+} from '../src/lib/clearance.js'
 
 const bytes = readFileSync(new URL('../src/lib/armvector.wasm', import.meta.url))
 const module = new WebAssembly.Module(bytes)
@@ -39,11 +49,37 @@ test('a chord through a solid cannot use the two endpoint exemptions', () => {
 
 test('travel uses loop entry, scaled trimmed start and both ids', () => {
   const seams = [
-    { id: 'A', points: [[0, 0, 1], [0, 0, -1], [1, 0, -1]], closed: true },
-    { id: 'B', points: [[0, 0, -1], [0, 0, 2]], trim: { start_mm: 15 } },
+    {
+      id: 'A',
+      points: [
+        [0, 0, 1],
+        [0, 0, -1],
+        [1, 0, -1],
+      ],
+      closed: true,
+    },
+    {
+      id: 'B',
+      points: [
+        [0, 0, -1],
+        [0, 0, 2],
+      ],
+      trim: { start_mm: 15 },
+    },
   ]
   const inspect = createRouter(plate, 10, 1, module)
-  assert.deepEqual(travelMoves(seams, 10, inspect), [{ fromId: 'A', toId: 'B', reason: null, points: [[0, 0, 10], [0, 0, 5]], length: 5 }])
+  assert.deepEqual(travelMoves(seams, 10, inspect), [
+    {
+      fromId: 'A',
+      toId: 'B',
+      reason: null,
+      points: [
+        [0, 0, 10],
+        [0, 0, 5],
+      ],
+      length: 5,
+    },
+  ])
   seams[1].trim.start_mm = 0
   assert.equal(travelMoves(seams, 10, inspect)[0].reason, 'intersection')
 })
@@ -67,4 +103,92 @@ test('a sealed shell cannot be crossed even when grid spacing exceeds wall thick
   const move = route([0, 0, 0], [30, 0, 0])
   assert.equal(move.length, Infinity)
   assert.deepEqual(move.points, [])
+})
+
+test('a longer straight gap wins when its verified route is shorter', () => {
+  const mesh = restoreMesh(structuredClone(serializeMesh(bracket)))
+  const route = createRouter(mesh, 1, 2, module)
+  const a = {
+    id: 'A',
+    points: [
+      [120, 75, 10],
+      [40, 75, 10],
+    ],
+  }
+  const b = {
+    id: 'B',
+    points: [
+      [40, 85, 10],
+      [70, 85, 10],
+    ],
+  }
+  assert.ok(travelMm([a, b], 1) < travelMm([b, a], 1))
+  const before = planTravel([a, b], 1, route, 'inspect')
+  const after = planTravel([a, b], 1, route, 'order')
+  assert.deepEqual(after.order, [
+    { id: 'B', reversed: false },
+    { id: 'A', reversed: false },
+  ])
+  assert.ok(after.total < before.total)
+  assert.equal(after.comparison.beforeMm, before.total)
+  assert.equal(after.comparison.afterMm, after.total)
+  const move = after.moves[0]
+  assert.equal(after.total, move.length)
+  assert.equal(move.points, route(b.points[1], a.points[0]).points)
+  let distance = 0
+  for (const [index, point] of move.points.entries()) {
+    if (index) distance += Math.hypot(...point.map((v, axis) => v - move.points[index - 1][axis]))
+    const sample = travelPosition(move, distance)
+    assert.ok(sample.every((v, axis) => Math.abs(v - point[axis]) < 1e-8))
+  }
+  assert.equal(distance, after.total)
+})
+
+test('unavailable directed edges are excluded in exact and approximate searches', () => {
+  for (const count of [3, 17]) {
+    const seams = Array.from({ length: count }, (_, i) => ({
+      id: String(i),
+      points: [
+        [i, 0, 0],
+        [i, 1, 0],
+      ],
+    })).reverse()
+    const route = (from, to) =>
+      to[0] === from[0] + 1
+        ? { length: 1, points: [from, to] }
+        : { length: Infinity, points: [], reason: 'intersection' }
+    const result = planTravel(seams, 1, route, 'order')
+    assert.equal(result.total, count - 1)
+    assert.equal(result.order[0].id, '0')
+    const failed = planTravel(seams, 1, () => route([0], [0]), 'directions')
+    assert.equal(failed.failed, true)
+    assert.equal(failed.order, null)
+    assert.equal(failed.moves[0].fromId, seams[0].id)
+    assert.equal(travelPosition(failed.moves[0], 0), null)
+  }
+})
+
+test('only explicit direction optimization can flip the weld to find a route', () => {
+  const seams = [
+    {
+      id: 'A',
+      points: [
+        [0, 0, 0],
+        [1, 0, 0],
+      ],
+    },
+    {
+      id: 'B',
+      points: [
+        [5, 0, 0],
+        [2, 0, 0],
+      ],
+    },
+  ]
+  const route = (a, b) =>
+    a[0] === 1 && b[0] === 2 ? { length: 1, points: [a, b] } : { length: Infinity, points: [], reason: 'intersection' }
+  assert.equal(planTravel(seams, 1, route, 'order').failed, true)
+  const result = planTravel(seams, 1, route, 'directions')
+  assert.equal(result.order[1].reversed, true)
+  assert.equal(result.total, 1)
 })
