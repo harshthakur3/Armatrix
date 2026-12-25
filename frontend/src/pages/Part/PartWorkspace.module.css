@@ -71,6 +71,36 @@
   gap: 8px;
 }
 
+.routeCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.routeButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: rgb(3 5 0 / 0.82);
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+
+.routeButton[aria-pressed='true'] {
+  color: var(--signal);
+  background: var(--color-revolution-green);
+}
+
+.routeButton:hover {
+  border-color: currentColor;
+}
+
 .status,
 .legend {
   position: absolute;

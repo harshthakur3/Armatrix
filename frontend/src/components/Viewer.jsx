@@ -12,6 +12,7 @@ import {
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { weldPath } from '../lib/seams.js'
+import { drawRoute } from '../lib/drawRoute.js'
 
 // Palette swatches from the asset pack.
 const COLORS = {
@@ -97,8 +98,7 @@ function SeamPath({ points, closed, radius, color, marker = true }) {
 }
 
 // A saved seam: the welded stretch as a bead; if trimmed, the rest of the joint as a thin grey line.
-function SeamBead({ seam, scale, radius, color }) {
-  const weld = useMemo(() => weldPath(seam, scale), [seam, scale])
+function SeamBead({ seam, weld, radius, color }) {
   return (
     <>
       {weld !== seam ? (
@@ -129,7 +129,16 @@ function Drawing({ drawing, radius }) {
   )
 }
 
-function Part({ geometry, info, graph, mode, upAxis, seams, scale, selectedId, preview, drawing, onHover, onPick, onFinish }) {
+function Part({ geometry, info, graph, mode, upAxis, seams, scale, selectedId, preview, drawing, onHover, onPick, onFinish, routeCanvas }) {
+  const model = useRef(null)
+  const welds = useMemo(() => seams.map((seam) => weldPath(seam, scale)), [seams, scale])
+  // Project after orbit controls update, using the exact same local frame as the beads.
+  useFrame(({ camera, size, viewport }) => {
+    if (!routeCanvas?.current) return
+    model.current.updateWorldMatrix(true, false)
+    camera.updateMatrixWorld()
+    drawRoute(routeCanvas.current, size, viewport.dpr, camera, model.current.matrixWorld, welds, seams.findIndex((s) => s.id === selectedId))
+  })
   // Feature edges come from the seam graph, so what you see is exactly what you can pick.
   const edgeLines = useMemo(() => {
     if (!graph) return null
@@ -152,7 +161,7 @@ function Part({ geometry, info, graph, mode, upAxis, seams, scale, selectedId, p
 
   return (
     <group rotation={UP_ROTATION[upAxis]}>
-      <group position={[-cx, -cy, -cz]}>
+      <group ref={model} position={[-cx, -cy, -cz]}>
         <mesh
           geometry={geometry}
           onPointerMove={(event) => onHover(sample(event))}
@@ -181,11 +190,11 @@ function Part({ geometry, info, graph, mode, upAxis, seams, scale, selectedId, p
           </lineSegments>
         ) : null}
 
-        {seams.map((seam) => (
+        {seams.map((seam, index) => (
           <SeamBead
             key={seam.id}
             seam={seam}
-            scale={scale}
+            weld={welds[index]}
             radius={seam.id === selectedId ? radius * 1.4 : radius}
             color={seam.id === selectedId ? COLORS.seamSelected : COLORS.seam}
           />
@@ -267,9 +276,9 @@ export default function Viewer({ info, upAxis, command, onMiss, ...partProps }) 
       <color attach="background" args={[COLORS.background]} />
       <hemisphereLight args={[COLORS.sky, COLORS.ground, 0.9]} />
       <Headlight />
+      <Controls radius={info.radius} command={command} />
       <Part info={info} upAxis={upAxis} {...partProps} />
       <Floor info={info} upAxis={upAxis} />
-      <Controls radius={info.radius} command={command} />
     </Canvas>
   )
 }
