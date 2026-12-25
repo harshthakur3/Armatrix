@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import ExportButton from '../../components/ExportButton.jsx'
 import SeamEditor from '../../components/SeamEditor.jsx'
@@ -98,6 +98,9 @@ export default function PartWorkspace({ part }) {
   )
 
   const [mode, setMode] = useState('edges')
+  const [showRoute, setShowRoute] = useState(true)
+  const routeCanvas = useRef(null)
+  const routeVisible = showRoute && plan.seams.length > 0
   const [tool, setTool] = useState('pick')
   const [selectedId, setSelectedId] = useState(null)
   // Pick tool: a saved seam (with id) or a traced preview (without id).
@@ -236,6 +239,7 @@ export default function PartWorkspace({ part }) {
               upAxis={plan.upAxis}
               command={command}
               seams={plan.seams}
+              routeCanvas={routeVisible ? routeCanvas : null}
               scale={scale}
               selectedId={selectedId}
               preview={preview}
@@ -269,12 +273,29 @@ export default function PartWorkspace({ part }) {
 
         {info ? (
           <>
+            {routeVisible && <canvas ref={routeCanvas} className={styles.routeCanvas} aria-hidden="true" />}
             <div className={styles.toolbar}>
               <div className={styles.toolGroup}>
                 <Segmented label="Seam tool" options={TOOLS} value={tool} onChange={switchTool} />
                 <Segmented label="Camera view" options={VIEWS} onChange={setView} />
               </div>
-              <Segmented label="Display mode" options={MODES} value={mode} onChange={setMode} />
+              <div className={styles.toolGroup}>
+                <Segmented label="Display mode" options={MODES} value={mode} onChange={setMode} />
+                <button
+                  type="button"
+                  className={`label ${styles.routeButton}`}
+                  aria-pressed={showRoute}
+                  title="Weld route · circle starts, square ends, dashed lines show travel"
+                  onClick={() => setShowRoute((visible) => !visible)}
+                >
+                  <svg width="28" height="14" viewBox="0 0 28 14" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                    <circle cx="4" cy="10" r="2.5" />
+                    <path d="M7 10h5l4-6h5M13 3l3 1 1 3" />
+                    <rect x="22" y="1.5" width="5" height="5" />
+                  </svg>
+                  Route
+                </button>
+              </div>
             </div>
             <p className={`label ${styles.status}`}>{status}</p>
             <ul className={`label ${styles.legend}`} aria-label="Axis colours">
