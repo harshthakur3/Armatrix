@@ -134,6 +134,8 @@ The Route overlay shows direct travel in teal, verified detours in amber and una
 
 The planner shares the viewer's mesh index with a worker. The [Armvector C++ engine](engine/README.md) checks finite segments and searches a bounded grid for detours. Actual weld contacts have a limited approach and departure allowance. The optimizer uses directed verified lengths and excludes unavailable connections. A failed search retains the current sequence. A coarse grid may miss a feasible route. Loading a saved plan checks its route without changing its order.
 
+See the planner in action with a [front-side bracket detour](docs/travel/bracket.png), [travel over a pipe rim](docs/travel/pipe.png) and a [before-and-after weld order comparison](docs/travel/order.png).
+
 The app saves the chosen order and weld directions. Waypoints and clearance settings remain local to the workspace and are excluded from the weld JSON. A travel warning does not block weld export. The check covers the loaded STL only and assumes valid mesh topology. Validate arm motion, fixtures, reachability, joint limits, self-collision and home moves separately before running a job.
 
 The JSON is a general job format for a project demo. It can be input to a controller integration, but the app does not generate a calibrated robot program or a complete torch pose and motion trajectory.
