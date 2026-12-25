@@ -59,12 +59,52 @@ export function createInspector(geometry, scale, radius, engine) {
   return inspect
 }
 
-export function travelMoves(seams, scale, inspect) {
+function pathLength(points) {
+  let length = 0
+  for (let i = 1; i < points.length; i++) {
+    const [x, y, z] = points[i]
+    const [a, b, c] = points[i - 1]
+    length += Math.hypot(x - a, y - b, z - c)
+  }
+  return length
+}
+
+export function verified(points, inspect) {
+  if (points.length < 2 || points.some((point) => !point.every(Number.isFinite))) return false
+  for (let i = 1; i < points.length; i++) {
+    const mask = (i === 1 ? 1 : 0) | (i === points.length - 1 ? 2 : 0)
+    if (inspect(points[i - 1], points[i], mask)) return false
+  }
+  return true
+}
+
+export function createRouter(geometry, scale, radius, module) {
+  function clearSegment(x, y, z, u, v, w, mask) {
+    return inspect([x, y, z], [u, v, w], mask) === null
+  }
+  const engine = new WebAssembly.Instance(module, { env: { clearSegment } }).exports
+  const inspect = createInspector(geometry, scale, radius, engine)
+  const size = meshTree(geometry).getBoundingBox(new Box3()).getSize(new Vector3())
+  const spacing = Math.max(0.01, 1.5 * radius, scale * Math.max(size.x, size.y, size.z) / 12)
+
+  return (from, to) => {
+    const reason = inspect(from, to)
+    if (!reason) return { reason, points: [from, to], length: pathLength([from, to]) }
+
+    const count = engine.findPath(...from, ...to, spacing)
+    const coordinates = new Float64Array(engine.memory.buffer, engine.waypoints(), count * 3)
+    const points = Array.from({ length: count }, (_, i) => Array.from(coordinates.subarray(i * 3, i * 3 + 3)))
+    if (!verified(points, inspect)) return { reason, points: [], length: Infinity }
+    return { reason, points, length: pathLength(points) }
+  }
+}
+
+export function travelMoves(seams, scale, route) {
   const ends = seams.map((seam) => weldEnds(seam, scale))
   return seams.slice(1).map((seam, i) => {
     const from = ends[i]?.end
     const to = ends[i + 1]?.start
-    const reason = from && to ? inspect(from, to) : 'trim'
-    return { fromId: seams[i].id, toId: seam.id, reason }
+    const move = from && to ? route(from, to) : { reason: 'trim', points: [], length: Infinity }
+    return { fromId: seams[i].id, toId: seam.id, ...move }
   })
 }

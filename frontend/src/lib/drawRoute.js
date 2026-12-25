@@ -81,7 +81,17 @@ export function drawTravel(ctx, routes, hidden, moves = []) {
     const from = routes[i - 1]?.end
     const to = routes[i]?.start
     if (!from || !to) continue
-    if (moves[i - 1]?.reason) {
+    const move = moves[i - 1]
+    if (move?.detour) {
+      ctx.globalAlpha = 1
+      ctx.beginPath()
+      ctx.moveTo(from.x, from.y)
+      for (const p of move.detour.slice(1)) ctx.lineTo(p.x, p.y)
+      stroke(ctx, '#ffac50', 2.6)
+      continue
+    }
+    if (move?.points?.length && move.reason) continue // Detour is outside the camera depth range.
+    if (move?.reason) {
       ctx.globalAlpha = 1
       ctx.beginPath()
       ctx.moveTo(from.x, from.y)
@@ -154,7 +164,7 @@ function drawBadge(ctx, start, badge, number, selected) {
   ctx.fillText(String(number), badge.x, badge.y + 0.5, 16)
 }
 
-export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, selectedIndex, occluded, moves) {
+export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, selectedIndex, occluded, moves = [], scale = 1) {
   if (canvas.width !== Math.round(width * dpr)) canvas.width = Math.round(width * dpr)
   if (canvas.height !== Math.round(height * dpr)) canvas.height = Math.round(height * dpr)
   const ctx = canvas.getContext('2d')
@@ -176,7 +186,15 @@ export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, 
     occluded(eye, target.set((2 * p.x) / width - 1, 1 - (2 * p.y) / height, p.z).applyMatrix4(inverse))
   const focused = Boolean(routes[selectedIndex])
   const dense = routes.length > 10
-  if (routes.length > 1) drawTravel(ctx, routes, hidden, moves)
+  if (routes.length > 1) {
+    const projected = moves.map((move) => {
+      if (!move.reason || !move.points.length) return move
+      const points = move.points.map((point) => point.map((value) => value / scale))
+      const [detour] = projectRoute([{ points }], transform, width, height)
+      return { ...move, detour: detour?.path }
+    })
+    drawTravel(ctx, routes, hidden, projected)
+  }
 
   // The depth-tested 3D beads provide the visible welds. A faint trace keeps
   // hidden stretches discoverable without painting over the front of the part.

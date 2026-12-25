@@ -143,7 +143,7 @@ function Part({ geometry, info, graph, mode, upAxis, seams, scale, selectedId, p
     if (!routeCanvas?.current || !occluded) return
     model.current.updateWorldMatrix(true, false)
     camera.updateMatrixWorld()
-    drawRoute(routeCanvas.current, size, viewport.dpr, camera, model.current.matrixWorld, welds, selectedIndex, occluded, moves)
+    drawRoute(routeCanvas.current, size, viewport.dpr, camera, model.current.matrixWorld, welds, selectedIndex, occluded, moves, scale)
   })
   // Feature edges come from the seam graph, so what you see is exactly what you can pick.
   const edgeLines = useMemo(() => {

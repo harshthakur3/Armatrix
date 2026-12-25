@@ -24,8 +24,10 @@ export default function Clearance({ settings, onChange, moves, ready }) {
           <>
             <p>{Number(required.toFixed(6))} mm required · STL only</p>
             {warnings.length === 0 && moves.length > 0 && <p>No blocked moves detected.</p>}
-            {warnings.map(({ fromId, toId, reason }) => (
-              <p className="callout" key={fromId}>{fromId} → {toId} · {reasons[reason]}</p>
+            {warnings.map(({ fromId, toId, reason, length }) => (
+              <p className="callout" key={fromId}>{fromId} → {toId} · {reasons[reason]} · {Number.isFinite(length)
+                ? `Detour ${length.toFixed(2)} mm`
+                : 'Travel unavailable'}</p>
             ))}
           </>
         )}
