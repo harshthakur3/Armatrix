@@ -1,5 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
+import initEngine from '../../lib/armvector.wasm?init'
+import { createInspector, travelMoves } from '../../lib/clearance.js'
+import Clearance from '../../components/Clearance.jsx'
 import ExportButton from '../../components/ExportButton.jsx'
 import SeamEditor from '../../components/SeamEditor.jsx'
 import SeamList from '../../components/SeamList.jsx'
@@ -23,6 +26,7 @@ import styles from './PartWorkspace.module.css'
 
 // three.js downloads in parallel with the STL file instead of after it.
 const Viewer = lazy(loadViewer)
+const engine = await initEngine().then((instance) => instance.exports, () => null)
 
 const VIEWS = [
   { id: 'fit', label: 'Fit', key: 'f' },
@@ -204,6 +208,12 @@ export default function PartWorkspace({ part }) {
   }, [])
 
   const scale = UNITS[plan.units]
+  const [settings, setSettings] = useState({ radius: '0', margin: '0' })
+  const valid = Object.values(settings).every((value) => value !== '' && Number(value) >= 0)
+  const radius = valid ? Number(settings.radius) + Number(settings.margin) : NaN
+  const inspect = useMemo(() => engine && stl.geometry && Number.isFinite(radius)
+    ? createInspector(stl.geometry, scale, radius, engine) : null, [stl.geometry, scale, radius])
+  const moves = useMemo(() => inspect ? travelMoves(plan.seams, scale, inspect) : [], [plan.seams, scale, inspect])
   const looksTooSmall = info !== null && plan.units === 'mm' && info.maxDim < 10
 
   let status = info ? `${info.triangles.toLocaleString()} triangles · Grid ${formatMm(info.gridCell * scale)}` : ''
@@ -240,6 +250,7 @@ export default function PartWorkspace({ part }) {
               upAxis={plan.upAxis}
               command={command}
               seams={plan.seams}
+              moves={moves}
               routeCanvas={routeVisible ? routeCanvas : null}
               scale={scale}
               selectedId={selectedId}
@@ -361,6 +372,8 @@ export default function PartWorkspace({ part }) {
             onRemove={deleteSeam}
           />
         </div>
+
+        {info && <Clearance settings={settings} onChange={setSettings} moves={moves} ready={Boolean(inspect)} />}
 
         {selectedSeam ? (
           <div className={styles.block}>
