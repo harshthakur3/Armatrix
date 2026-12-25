@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Matrix4 } from 'three'
-import { projectRoute } from '../src/lib/drawRoute.js'
+import { Matrix4, PlaneGeometry, Vector3 } from 'three'
+import { createOcclusionTest, drawTravel, markerLayout, projectRoute } from '../src/lib/drawRoute.js'
 import { reverseSeam } from '../src/lib/seamOrder.js'
 import { weldPath } from '../src/lib/seams.js'
 
@@ -45,4 +45,54 @@ test('a closed weld travels out of its entry point in either direction', () => {
   assert.deepEqual(backward.end, forward.start)
   assert.deepEqual(backward.path, [...forward.path].reverse())
   assert.equal(loop.points.length, 3)
+})
+
+test('a plate hides only the stretch behind it, including when viewed from the reverse side', () => {
+  const plate = new PlaneGeometry(2, 2)
+  const hidden = createOcclusionTest(plate, 2)
+  const eye = new Vector3(0, 0, 3)
+  assert.equal(hidden(eye, new Vector3(0, 0, 1)), false)
+  assert.equal(hidden(eye, new Vector3(0, 0, 0)), false)
+  assert.equal(hidden(eye, new Vector3(0, 0, -1)), true)
+  assert.equal(hidden(eye, new Vector3(2, 0, -1)), false)
+  assert.equal(hidden(eye.negate(), new Vector3(0, 0, 1)), true)
+  plate.dispose()
+})
+
+test('crowded starts run out of badge slots instead of stacking labels', () => {
+  const layout = markerLayout(200, 200)
+  const start = new Vector3(100, 100, 0)
+  const badges = Array.from({ length: 30 }, () => layout.badge(start)).filter(Boolean)
+  assert.ok(badges.length > 1 && badges.length < 30)
+  for (const [i, badge] of badges.entries()) {
+    for (const other of badges.slice(i + 1)) assert.ok(badge.distanceTo(other) >= 22)
+  }
+  assert.equal(markerLayout(20, 20).badge(new Vector3(10, 10, 0)), null)
+})
+
+test('travel stays bright if either weld is visible and fades only between hidden welds', () => {
+  const alphas = []
+  const ctx = {
+    save() {},
+    restore() {},
+    setLineDash() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {
+      if (this.strokeStyle === '#80ead6') alphas.push(this.globalAlpha)
+    },
+  }
+  const weld = (z) => ({
+    points: [
+      [-1, 0, z],
+      [1, 0, z],
+    ],
+  })
+  const front = weld(0)
+  const back = weld(0.5)
+  const partiallyVisible = weld(0.8)
+  const hidden = (point) => point.z > 0 && !(point.z === 0.8 && Math.abs(point.x - 100) < 15)
+  drawTravel(ctx, project(front, front, back, back, front, back, partiallyVisible), hidden)
+  assert.deepEqual(alphas, [1, 1, 0.2, 1, 1, 1])
 })
