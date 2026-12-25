@@ -280,6 +280,14 @@
   color: var(--fg-subtle);
 }
 
+.clearance {
+  display: grid;
+  gap: 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.field input,
 .field select {
   height: 38px;
   padding: 0 10px;

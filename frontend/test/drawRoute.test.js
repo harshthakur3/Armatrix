@@ -96,3 +96,17 @@ test('travel stays bright if either weld is visible and fades only between hidde
   drawTravel(ctx, project(front, front, back, back, front, back, partiallyVisible), hidden)
   assert.deepEqual(alphas, [1, 1, 0.2, 1, 1, 1])
 })
+
+test('a detour draws each waypoint instead of the obstructed chord', () => {
+  const vertices = []
+  const ctx = {
+    save() {}, restore() {}, setLineDash() {}, beginPath() {}, stroke() {},
+    moveTo(x, y) { vertices.push([x, y]) },
+    lineTo(x, y) { vertices.push([x, y]) },
+  }
+  const weld = { points: [[-1, 0, 0], [1, 0, 0]] }
+  const routes = project(weld, weld)
+  const detour = [routes[0].end, new Vector3(100, 20, 0), routes[1].start]
+  drawTravel(ctx, routes, () => false, [{ reason: 'intersection', detour }])
+  assert.deepEqual(vertices, [[200, 50], [100, 20], [0, 50]])
+})

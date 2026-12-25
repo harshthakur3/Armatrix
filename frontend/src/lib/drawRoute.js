@@ -1,5 +1,5 @@
 import { DoubleSide, Matrix4, Ray, Vector3 } from 'three'
-import { MeshBVH } from 'three-mesh-bvh'
+import { meshTree } from './clearance.js'
 
 const ink = '#17210e'
 const sand = '#fff7e4'
@@ -8,7 +8,7 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
 
 // Keep the original triangle order for edge picking. Build once per loaded part.
 export function createOcclusionTest(geometry, maxDim) {
-  const tree = new MeshBVH(geometry, { indirect: true })
+  const tree = meshTree(geometry)
   const ray = new Ray()
   const tolerance = Math.max(0.001, maxDim * 0.00001)
   return (eye, target) => {
@@ -72,7 +72,7 @@ function weldVisible({ start, end, path }, hidden) {
   return false
 }
 
-export function drawTravel(ctx, routes, hidden) {
+export function drawTravel(ctx, routes, hidden, moves = []) {
   // One visibility decision per weld, shared by its incoming and outgoing moves.
   const visible = routes.map((route) => route && weldVisible(route, hidden))
   ctx.save()
@@ -81,6 +81,24 @@ export function drawTravel(ctx, routes, hidden) {
     const from = routes[i - 1]?.end
     const to = routes[i]?.start
     if (!from || !to) continue
+    const move = moves[i - 1]
+    if (move?.detour) {
+      ctx.globalAlpha = 1
+      ctx.beginPath()
+      ctx.moveTo(from.x, from.y)
+      for (const p of move.detour.slice(1)) ctx.lineTo(p.x, p.y)
+      stroke(ctx, '#ffac50', 2.6)
+      continue
+    }
+    if (move?.points?.length && move.reason) continue // Detour is outside the camera depth range.
+    if (move?.reason) {
+      ctx.globalAlpha = 1
+      ctx.beginPath()
+      ctx.moveTo(from.x, from.y)
+      ctx.lineTo(to.x, to.y)
+      stroke(ctx, '#ff6057', 3)
+      continue
+    }
     const length = distance(from, to)
     if (length < 10) continue
     const dx = (to.x - from.x) / length
@@ -146,7 +164,7 @@ function drawBadge(ctx, start, badge, number, selected) {
   ctx.fillText(String(number), badge.x, badge.y + 0.5, 16)
 }
 
-export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, selectedIndex, occluded) {
+export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, selectedIndex, occluded, moves = [], scale = 1) {
   if (canvas.width !== Math.round(width * dpr)) canvas.width = Math.round(width * dpr)
   if (canvas.height !== Math.round(height * dpr)) canvas.height = Math.round(height * dpr)
   const ctx = canvas.getContext('2d')
@@ -168,7 +186,15 @@ export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, 
     occluded(eye, target.set((2 * p.x) / width - 1, 1 - (2 * p.y) / height, p.z).applyMatrix4(inverse))
   const focused = Boolean(routes[selectedIndex])
   const dense = routes.length > 10
-  if (routes.length > 1) drawTravel(ctx, routes, hidden)
+  if (routes.length > 1 && moves.length) {
+    const projected = moves.map((move) => {
+      if (!move.reason || !move.points.length) return move
+      const points = move.points.map((point) => point.map((value) => value / scale))
+      const [detour] = projectRoute([{ points }], transform, width, height)
+      return { ...move, detour: detour?.path }
+    })
+    drawTravel(ctx, routes, hidden, projected)
+  }
 
   // The depth-tested 3D beads provide the visible welds. A faint trace keeps
   // hidden stretches discoverable without painting over the front of the part.

@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
+import engineUrl from '../../lib/armvector.wasm?url'
+import Clearance from '../../components/Clearance.jsx'
 import ExportButton from '../../components/ExportButton.jsx'
 import SeamEditor from '../../components/SeamEditor.jsx'
 import SeamList from '../../components/SeamList.jsx'
@@ -23,6 +25,7 @@ import styles from './PartWorkspace.module.css'
 
 // three.js downloads in parallel with the STL file instead of after it.
 const Viewer = lazy(loadViewer)
+const engine = await fetch(engineUrl).then((response) => response.arrayBuffer()).then((bytes) => WebAssembly.compile(bytes)).catch(() => null)
 
 const VIEWS = [
   { id: 'fit', label: 'Fit', key: 'f' },
@@ -76,7 +79,9 @@ export default function PartWorkspace({ part }) {
   const stl = useStl(part.file_path)
   const {
     plan,
-    comparison,
+    result,
+    settings,
+    setSettings,
     saveState,
     saveError,
     warnings,
@@ -89,7 +94,7 @@ export default function PartWorkspace({ part }) {
     moveSeam,
     setAutoOrder,
     optimizeDirections,
-  } = usePlan(part)
+  } = usePlan(part, stl.geometry, engine)
   const info = useMemo(() => (stl.geometry ? describeGeometry(stl.geometry) : null), [stl.geometry])
 
   // Feature edges as a graph: what the viewer draws and what seams are traced along.
@@ -204,6 +209,7 @@ export default function PartWorkspace({ part }) {
   }, [])
 
   const scale = UNITS[plan.units]
+  const moves = result?.moves ?? []
   const looksTooSmall = info !== null && plan.units === 'mm' && info.maxDim < 10
 
   let status = info ? `${info.triangles.toLocaleString()} triangles · Grid ${formatMm(info.gridCell * scale)}` : ''
@@ -240,6 +246,7 @@ export default function PartWorkspace({ part }) {
               upAxis={plan.upAxis}
               command={command}
               seams={plan.seams}
+              moves={moves}
               routeCanvas={routeVisible ? routeCanvas : null}
               scale={scale}
               selectedId={selectedId}
@@ -286,7 +293,7 @@ export default function PartWorkspace({ part }) {
                   type="button"
                   className={`label ${styles.routeButton}`}
                   aria-pressed={showRoute}
-                  title="Weld route · circle starts, square ends, dashed lines show travel"
+                  title="Weld route · circle starts, square ends, teal direct travel, amber detour, red unavailable"
                   onClick={() => setShowRoute((visible) => !visible)}
                 >
                   <svg width="28" height="14" viewBox="0 0 28 14" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -356,11 +363,13 @@ export default function PartWorkspace({ part }) {
             autoOrder={plan.autoOrder}
             onAutoOrder={setAutoOrder}
             onOptimizeDirections={optimizeDirections}
-            comparison={comparison}
+            result={result}
             onMove={moveSeam}
             onRemove={deleteSeam}
           />
         </div>
+
+        {info && <Clearance settings={settings} onChange={setSettings} moves={moves} ready={!result?.error} pending={!result} failed={result?.failed} />}
 
         {selectedSeam ? (
           <div className={styles.block}>
