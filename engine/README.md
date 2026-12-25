@@ -45,6 +45,11 @@ geometric preview and cannot certify robot motion.
 
 Grid::search uses a 15 x 15 x 15 workspace centred on the direct segment.
 The browser supplies a spacing based on the mesh extent and tool radius.
+If a local search fails, searchAround can centre the same workspace on the
+mesh bounds so the outer layer clears tall obstacles such as a pipe rim.
+With positive clearance the caller can retry at 1.1 times the spacing
+to sample different approach angles. Robot-side limits are convex
+half-spaces enforced by the host predicate during search and verification.
 A* uses six neighbours, actual endpoint connections and a Euclidean
 heuristic. The occupancy test and each edge use the same clearance predicate.
 Grid::simplify skips points only when the resulting segment passes.

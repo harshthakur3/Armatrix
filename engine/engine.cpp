@@ -13,8 +13,9 @@ extern "C" __attribute__((import_module("env"), import_name("clearSegment")))
 int clearSegment(double, double, double, double, double, double, int);
 
 static armvector::Grid grid;
-extern "C" int findPath(double x, double y, double z, double u, double v, double w, double spacing) {
-    return grid.search({x,y,z}, {u,v,w}, spacing,
+extern "C" int findPath(double x, double y, double z, double u, double v, double w,
+                        double spacing, double cx, double cy, double cz) {
+    return grid.searchAround({x,y,z}, {u,v,w}, {cx,cy,cz}, spacing,
         [](armvector::Point a, armvector::Point b, int mask) {
             return clearSegment(a.x, a.y, a.z, b.x, b.y, b.z, mask);
         });

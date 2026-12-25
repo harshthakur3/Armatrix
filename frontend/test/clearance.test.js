@@ -22,6 +22,48 @@ const file = readFileSync(new URL('../../test-parts/l-bracket-gusset.stl', impor
 const bracket = new STLLoader().parse(Uint8Array.from(file).buffer)
 const plate = new PlaneGeometry(20, 20)
 
+test('front access keeps the bracket detour over the gusset and out of the rear', () => {
+  const from = [10, 0, 10]
+  const to = [10, 160, 10]
+  const unrestricted = createRouter(bracket, 1, 0, module)(from, to)
+  assert.ok(unrestricted.points.some(([x]) => x < 0))
+  for (const radius of [0, 2]) {
+    const route = createRouter(bracket, 1, radius, module, '+x', 'z')
+    const move = route(from, to)
+    assert.ok(verified(move.points, createInspector(bracket, 1, radius, engine)))
+    assert.ok(move.points.every(([x, , z]) => x >= 10 && z >= 10))
+    assert.ok(move.points.some(([x, , z]) => x + z >= 140))
+    assert.ok(move.length > unrestricted.length)
+  }
+})
+
+test('flange travel between outer and inner welds climbs over the pipe rim', () => {
+  const stl = readFileSync(new URL('../../test-parts/pipe-flange.stl', import.meta.url))
+  const pipe = new STLLoader().parse(Uint8Array.from(stl).buffer)
+  for (const radius of [0, 2]) {
+    const route = createRouter(pipe, 1, radius, module)
+    const inspect = createInspector(pipe, 1, radius, engine)
+    for (const angle of [0, -8, -10, 24, 48]) {
+      const point = (r) =>
+        [100 + r * Math.cos((angle * Math.PI) / 48), 100 + r * Math.sin((angle * Math.PI) / 48), 12].map((value) =>
+          Number(value.toFixed(3)),
+        )
+      const a = point(50)
+      const b = point(-44)
+      for (const [start, end] of [
+        [a, b],
+        [b, a],
+      ]) {
+        const move = route(start, end)
+        assert.ok(verified(move.points, inspect), `angle ${angle}, radius ${radius}`)
+        assert.deepEqual(move.points[0], start)
+        assert.deepEqual(move.points.at(-1), end)
+        assert.ok(move.points.some(([, , z]) => z > 172 + radius))
+      }
+    }
+  }
+})
+
 test('real bracket: a rib blocks travel while an offset segment clears it', () => {
   const inspect = createInspector(bracket, 1, 0, engine)
   assert.equal(inspect([40, 60, 30], [40, 100, 30]), 'intersection')

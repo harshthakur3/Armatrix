@@ -9,7 +9,7 @@ const SAVE_DELAY_MS = 600
 function schedule(plan, settings, mode = plan.autoOrder ? 'order' : 'inspect') {
   return {
     plan, settings, result: null,
-    request: { seams: plan.seams, units: plan.units, settings, mode },
+    request: { seams: plan.seams, units: plan.units, upAxis: plan.upAxis, settings, mode },
   }
 }
 
@@ -23,7 +23,7 @@ export function usePlan(part, geometry, module) {
     const initial = { ...DEFAULT_PLAN, autoOrder: !part.plan?.seams?.length, ...part.plan }
     // Retire the old switch without changing previously saved weld paths.
     delete initial.autoDirection
-    return schedule(initial, { radius: '0', margin: '0' }, 'inspect')
+    return schedule(initial, { radius: '0', margin: '0', side: '' }, 'inspect')
   })
   const [saveState, setSaveState] = useState('saved') // 'saved' | 'saving' | 'error' | 'conflict'
   const [saveError, setSaveError] = useState(null)
@@ -86,6 +86,9 @@ export function usePlan(part, geometry, module) {
   const edit = useCallback(
     (change) => commit((state) => {
       const next = { ...state.plan, ...change(state.plan) }
+      if (next.upAxis !== state.plan.upAxis && state.settings.side) {
+        return schedule(next, state.settings)
+      }
       return geometryChanged(state.plan, next) ? schedule(next, state.settings) : { ...state, plan: next }
     }),
     [commit],

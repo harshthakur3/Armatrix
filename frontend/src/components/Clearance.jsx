@@ -12,6 +12,23 @@ export default function Clearance({ settings, onChange, moves, ready, pending, f
   return (
     <section className={styles.block} aria-label="Torch clearance">
       <h2 className="label marked">Torch clearance</h2>
+      <label className={styles.field}>
+        <span className="label">Robot side (STL axis)</span>
+        <select value={settings.side} onChange={(event) => onChange({ ...settings, side: event.target.value })}>
+          <option value="">Unrestricted</option>
+          {['+x', '-x', '+y', '-y', '+z', '-z'].map((side) => (
+            <option key={side} value={side}>
+              {side.toUpperCase()}
+            </option>
+          ))}
+        </select>
+      </label>
+      {settings.side && (
+        <p className={styles.muted}>
+          Stay on the {settings.side.toUpperCase()} side of the farther endpoint. Horizontal approaches also stay at or
+          above the lower endpoint.
+        </p>
+      )}
       {Object.entries({ radius: 'Torch radius', margin: 'Safety margin' }).map(([key, label]) => (
         <label className={styles.field} key={key}>
           <span className="label">{label} (mm)</span>

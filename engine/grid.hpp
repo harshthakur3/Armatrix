@@ -5,7 +5,8 @@ namespace armvector {
 inline double distance(Point a, Point b) { return __builtin_sqrt(squared(a-b)); }
 
 // One reusable workspace per planner. No heap allocation or recursion.
-// The grid is centred on the move. Cells become occupied lazily when
+// The grid can be centred on the move or on the mesh for a retry.
+// Cells become occupied lazily when
 // their centre fails the inflated triangle check.
 class Grid {
     static constexpr int side = 15;
@@ -96,9 +97,17 @@ public:
     // corner cutting. Test edges too: thin walls may lie between free cells.
     template<class Clear>
     int search(Point start, Point finish, double spacing, Clear clear) {
+        return searchAround(start, finish, (start+finish)*0.5, spacing, clear);
+    }
+
+    // A low weld inside a tall pipe can require climbing above the rim.
+    // Centre the retry on the mesh so the grid includes every outer face
+    // plus a layer of free space, without coarsening the local search.
+    template<class Clear>
+    int searchAround(Point start, Point finish, Point centre, double spacing, Clear clear) {
         goal = finish;
         step = spacing;
-        origin = (start+goal)*0.5 - Point{1,1,1}*(step*(side/2));
+        origin = centre - Point{1,1,1}*(step*(side/2));
         size = 0;
         const double reach = 2.1*step;
         for (int i = 0; i < count; ++i) {

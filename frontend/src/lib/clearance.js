@@ -111,23 +111,43 @@ export function verified(points, inspect) {
   return true
 }
 
-export function createRouter(geometry, scale, radius, module) {
+export function createRouter(geometry, scale, radius, module, robotSide = '', upAxis = 'z') {
+  // The allowed region is convex. Testing both ends also constrains every
+  // point on a shortcut, including the two connections to the real welds.
+  const axis = 'xyz'.indexOf(robotSide[1])
+  const sign = robotSide[0] === '-' ? -1 : 1
+  const up = 'xyz'.indexOf(upAxis)
+  let rear, floor
+  function accessible(point) {
+    return axis < 0 || (sign * point[axis] >= rear && (axis === up || point[up] >= floor))
+  }
   function clearSegment(x, y, z, u, v, w, mask) {
-    return inspect([x, y, z], [u, v, w], mask) === null
+    const a = [x, y, z]
+    const b = [u, v, w]
+    return accessible(a) && accessible(b) && inspect(a, b, mask) === null
   }
   const engine = new WebAssembly.Instance(module, { env: { clearSegment } }).exports
   const inspect = createInspector(geometry, scale, radius, engine)
-  const size = meshTree(geometry).getBoundingBox(new Box3()).getSize(new Vector3())
+  const bounds = meshTree(geometry).getBoundingBox(new Box3())
+  const size = bounds.getSize(new Vector3())
+  const centre = bounds.getCenter(new Vector3()).multiplyScalar(scale).toArray()
   const spacing = Math.max(0.01, 1.5 * radius, (scale * Math.max(size.x, size.y, size.z)) / 12)
 
   function search(from, to) {
     const reason = inspect(from, to)
     if (!reason) return { reason, points: [from, to], length: pathLength([from, to]) }
 
-    const count = engine.findPath(...from, ...to, spacing)
+    if (axis >= 0) rear = Math.min(sign * from[axis], sign * to[axis])
+    floor = Math.min(from[up], to[up])
+    const midpoint = from.map((value, i) => (value + to[i]) / 2)
+    let count = engine.findPath(...from, ...to, spacing, ...midpoint)
+    if (!count) count = engine.findPath(...from, ...to, spacing, ...centre)
+    // Change the lattice alignment if no cell could connect to a narrow
+    // lift-off or approach cone. Every connection still uses the full radius.
+    if (!count && radius > 0) count = engine.findPath(...from, ...to, spacing * 1.1, ...centre)
     const coordinates = new Float64Array(engine.memory.buffer, engine.waypoints(), count * 3)
     const points = Array.from({ length: count }, (_, i) => Array.from(coordinates.subarray(i * 3, i * 3 + 3)))
-    if (!verified(points, inspect)) return { reason, points: [], length: Infinity }
+    if (!points.every(accessible) || !verified(points, inspect)) return { reason, points: [], length: Infinity }
     return { reason, points, length: pathLength(points) }
   }
 

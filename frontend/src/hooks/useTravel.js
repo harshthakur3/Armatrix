@@ -18,9 +18,9 @@ export function useTravel(geometry, module, request, onResult) {
 
   useEffect(() => {
     if (!geometry || !request) return
-    const { seams, units, settings, mode } = request
+    const { seams, units, settings, mode, upAxis } = request
     const radius = Number(settings.radius) + Number(settings.margin)
-    const valid = Object.values(settings).every((value) => value !== '' && Number(value) >= 0)
+    const valid = [settings.radius, settings.margin].every((value) => value !== '' && Number(value) >= 0)
     let running = false
     function stop() {
       worker.current?.terminate()
@@ -45,7 +45,7 @@ export function useTravel(geometry, module, request, onResult) {
           running = false
           finish(request, data)
         }
-        worker.current.postMessage({ scale: UNITS[units], radius, seams, mode })
+        worker.current.postMessage({ scale: UNITS[units], radius, seams, mode, side: settings.side, upAxis })
       } catch {
         fail()
       }

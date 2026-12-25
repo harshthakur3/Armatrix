@@ -2,19 +2,19 @@ import { createRouter, restoreMesh } from './clearance.js'
 import { planTravel } from './travelPlan.js'
 
 // A worker belongs to one mounted mesh. Reset its transition cache only
-// when the unit scale or the effective clearance changes.
-let geometry, module, router, previousScale, previousRadius
+// when units, clearance or the permitted approach region changes.
+let geometry, module, router, previousConfig
 self.onmessage = ({ data }) => {
   if (data.mesh) {
     geometry = restoreMesh(data.mesh)
     module = data.module
     return
   }
-  const { scale, radius, seams, mode } = data
-  if (!router || previousScale !== scale || previousRadius !== radius) {
-    router = createRouter(geometry, scale, radius, module)
-    previousScale = scale
-    previousRadius = radius
+  const { scale, radius, seams, mode, side, upAxis } = data
+  const config = JSON.stringify([scale, radius, side, upAxis])
+  if (!router || previousConfig !== config) {
+    router = createRouter(geometry, scale, radius, module, side, upAxis)
+    previousConfig = config
   }
   self.postMessage(planTravel(seams, scale, router, mode))
 }

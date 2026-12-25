@@ -126,7 +126,11 @@ Travel is the sum of verified connections from each trimmed end to the next trim
 
 ### Torch clearance and travel
 
-Open **Torch clearance** in the inspector and enter the torch radius and safety margin in millimetres. Both start at zero for intersection-only checks and reset when leaving the part. The required clearance is their sum. The Route overlay shows direct travel in teal, verified detours in amber and unavailable connections in red. The inspector lists the affected seams, reason and detour length. Invalid trims suspend routing for the affected pair.
+Open **Torch clearance** in the inspector and enter the torch radius and safety margin in millimetres. Both start at zero for intersection-only checks and reset when leaving the part. The required clearance is their sum.
+
+Choose **Robot side (STL axis)** to constrain detours. For the sample L-bracket, select **+X** for the open side with **Z up**. The path may extend toward the robot, but cannot go behind the farther endpoint or, for a horizontal approach, below the lower one. This changes travel estimates and Auto ordering. The default **Unrestricted** allows routing on either side. The setting uses STL axes regardless of camera angle and does not check robot kinematics.
+
+The Route overlay shows direct travel in teal, verified detours in amber and unavailable connections in red. The inspector lists the affected seams, reason and detour length. Invalid trims suspend routing for the affected pair.
 
 The planner shares the viewer's mesh index with a worker. The [Armvector C++ engine](engine/README.md) checks finite segments and searches a bounded grid for detours. Actual weld contacts have a limited approach and departure allowance. The optimizer uses directed verified lengths and excludes unavailable connections. A failed search retains the current sequence. A coarse grid may miss a feasible route. Loading a saved plan checks its route without changing its order.
 
