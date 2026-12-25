@@ -187,19 +187,54 @@ export function optimizeOrder(seams, scale, allowReversal = false) {
   return route.map(({ index, reversed }) => reversed ? reverseSeam(seams[index]) : seams[index])
 }
 
-// Reorder atomically with the edit so autosave and export see the same list.
-// Parameter-only edits retain points and trim references and need no search.
-export function applyPlanEdit(current, changes) {
-  const next = { ...current, ...changes }
-  if (!next.autoOrder) return next
+// Compare the same trimmed geometry immediately before and after a single search.
+export function compareTravel(before, after, scale) {
+  if (before.length < 2) return null
+  const beforeMm = travelMm(before, scale)
+  const afterMm = before === after ? beforeMm : travelMm(after, scale)
+  if (!Number.isFinite(beforeMm) || !Number.isFinite(afterMm)) return null
+
+  const originals = new Map(before.map((seam) => [seam.id, seam]))
+  let reversals = 0
+  for (const seam of after) {
+    const original = originals.get(seam.id)
+    if (!original || seam.closed || original.points === seam.points) continue
+    const reversed = seam.points.every((point, i) => {
+      const opposite = original.points.at(-1 - i)
+      return point.every((value, axis) => value === opposite[axis])
+    })
+    if (reversed) reversals++
+  }
+  const savedPercent = beforeMm === 0 ? 0 : ((beforeMm - afterMm) / beforeMm) * 100
+  return { beforeMm, afterMm, savedPercent, reversals }
+}
+
+export function travelSeconds(distanceMm, speedMmS) {
+  if (!Number.isFinite(speedMmS) || speedMmS <= 0) return null
+  const seconds = distanceMm / speedMmS
+  return Number.isFinite(seconds) ? seconds : null
+}
+
+// Keep the comparison outside the saved plan. A new seam or trim belongs in
+// both measurements so its own length never counts as an optimization gain.
+export function editPlanState({ plan, comparison }, changes) {
+  const next = { ...plan, ...changes }
+  if (!next.autoOrder) return { plan: next, comparison: null }
   const geometryChanged =
-    !current.autoOrder ||
-    next.units !== current.units ||
-    next.seams.length !== current.seams.length ||
+    !plan.autoOrder ||
+    next.units !== plan.units ||
+    next.seams.length !== plan.seams.length ||
     next.seams.some((seam, i) => {
-      const old = current.seams[i]
+      const old = plan.seams[i]
       return seam.points !== old.points || seam.trim !== old.trim || seam.closed !== old.closed
     })
-  if (geometryChanged) next.seams = optimizeOrder(next.seams, UNITS[next.units])
-  return next
+  if (!geometryChanged) return { plan: next, comparison }
+
+  const scale = UNITS[next.units]
+  const seams = optimizeOrder(next.seams, scale)
+  return { plan: { ...next, seams }, comparison: compareTravel(next.seams, seams, scale) }
+}
+
+export function applyPlanEdit(plan, changes) {
+  return editPlanState({ plan }, changes).plan
 }

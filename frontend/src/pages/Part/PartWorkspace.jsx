@@ -76,6 +76,7 @@ export default function PartWorkspace({ part }) {
   const stl = useStl(part.file_path)
   const {
     plan,
+    comparison,
     saveState,
     saveError,
     warnings,
@@ -355,6 +356,7 @@ export default function PartWorkspace({ part }) {
             autoOrder={plan.autoOrder}
             onAutoOrder={setAutoOrder}
             onOptimizeDirections={optimizeDirections}
+            comparison={comparison}
             onMove={moveSeam}
             onRemove={deleteSeam}
           />
