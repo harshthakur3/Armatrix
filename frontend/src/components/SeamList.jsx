@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { formatMm, formatMmValue } from '../lib/format.js'
-import { EXACT_LIMIT, travelMm } from '../lib/seamOrder.js'
+import { EXACT_LIMIT, travelMm, travelSeconds } from '../lib/seamOrder.js'
 import { seamStats } from '../lib/weld.js'
 import Segmented from './Segmented.jsx'
 import styles from './SeamList.module.css'
@@ -18,18 +18,78 @@ function ActionIcon({ path }) {
   )
 }
 
+const secondsFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
+
+function formatTime(seconds) {
+  return seconds > 0 && seconds < 0.01 ? '<0.01 s' : `${secondsFormat.format(seconds)} s`
+}
+
+function TravelComparison({ comparison, speed, onSpeedChange }) {
+  const { beforeMm, afterMm, savedPercent, reversals } = comparison
+  const beforeSeconds = travelSeconds(beforeMm, Number(speed))
+  const afterSeconds = travelSeconds(afterMm, Number(speed))
+  const unavailable = beforeSeconds === null || afterSeconds === null
+  const invalid = speed !== '' && unavailable
+  return (
+    <section className={styles.comparison} aria-label="Optimization result">
+      <div aria-live="polite" aria-atomic="true">
+        <div className={styles.summary}>
+          <strong>{savedPercent.toFixed(1)}% saved</strong>
+          <span>{reversals} {reversals === 1 ? 'reversal' : 'reversals'}</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Travel</th>
+              <th scope="col">Before</th>
+              <th scope="col">After</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Distance</th>
+              <td>{formatMm(beforeMm)}</td>
+              <td>{formatMm(afterMm)}</td>
+            </tr>
+            <tr>
+              <th scope="row">Est. time</th>
+              {unavailable ? (
+                <td colSpan={2}>Unavailable</td>
+              ) : (
+                <>
+                  <td>{formatTime(beforeSeconds)}</td>
+                  <td>{formatTime(afterSeconds)}</td>
+                </>
+              )}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <label className={styles.speed}>
+        Non-welding speed
+        <input
+          type="number"
+          step="any"
+          min="0"
+          placeholder="Set"
+          value={speed}
+          aria-invalid={invalid}
+          onChange={(event) => onSpeedChange(event.target.value)}
+        />
+        mm/s
+      </label>
+      {invalid && <span role="alert">Enter a speed greater than zero.</span>}
+    </section>
+  )
+}
+
 // The plan's seams in weld order. `scale` converts file units to millimetres.
 function SeamList({
   seams, selectedId, scale, warnings, onSelect, onMove, onRemove,
-  autoOrder, onAutoOrder, onOptimizeDirections,
+  autoOrder, onAutoOrder, onOptimizeDirections, comparison,
 }) {
   const list = useRef(null)
-  const [result, setResult] = useState(null)
-  useEffect(() => {
-    if (!result) return
-    const timeout = setTimeout(() => setResult(null), 3000)
-    return () => clearTimeout(timeout)
-  }, [result])
+  const [speed, setSpeed] = useState('')
   const selectedIndex = seams.findIndex((seam) => seam.id === selectedId)
 
   // Follow selections from the 3D view and reordering within this list only.
@@ -81,17 +141,10 @@ function SeamList({
             className={`btn btn-outline btn-sm ${styles.optimize}`}
             disabled={travel === null || seams.length < 2 || seams.every((seam) => seam.closed)}
             title="Optimize weld directions and order once. You can still reverse individual seams."
-            onClick={() => {
-              const optimized = onOptimizeDirections()
-              setResult({ seams: optimized, changed: optimized !== seams })
-            }}
+            onClick={onOptimizeDirections}
           >
             <ActionIcon path="M2 5h12l-3-3M14 11H2l3 3" />
-            <span aria-live="polite">
-              {result?.seams === seams
-                ? (result.changed ? 'Travel reduced' : 'No shorter route found')
-                : 'Optimize directions'}
-            </span>
+            Optimize directions
           </button>
         )}
         {travel === null ? (
@@ -108,6 +161,7 @@ function SeamList({
             </div>
           </dl>
         )}
+        {comparison && <TravelComparison comparison={comparison} speed={speed} onSpeedChange={setSpeed} />}
         {autoOrder && seams.length > EXACT_LIMIT && <span className={styles.note}>Approximate order</span>}
       </div>
       <ol ref={list} className={styles.list} aria-label="Weld sequence">

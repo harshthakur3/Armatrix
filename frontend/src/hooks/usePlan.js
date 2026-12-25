@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { applyPlanEdit, optimizeOrder, UNITS } from '../lib/seamOrder.js'
+import { compareTravel, editPlanState, optimizeOrder, UNITS } from '../lib/seamOrder.js'
 import { savePlan, validatePlan } from '../lib/parts.js'
 
 const DEFAULT_PLAN = { units: 'mm', upAxis: 'z', seams: [] }
@@ -11,11 +11,11 @@ const SAVE_DELAY_MS = 600
  * Mount with key={part.id} so switching parts starts from that part's saved plan.
  */
 export function usePlan(part) {
-  const [plan, setPlan] = useState(() => {
+  const [{ plan, comparison }, setPlanner] = useState(() => {
     const initial = { ...DEFAULT_PLAN, autoOrder: !part.plan?.seams?.length, ...part.plan }
     // Retire the old switch without changing previously saved weld paths.
     delete initial.autoDirection
-    return initial
+    return { plan: initial, comparison: null }
   })
   const [saveState, setSaveState] = useState('saved') // 'saved' | 'saving' | 'error' | 'conflict'
   const [saveError, setSaveError] = useState(null)
@@ -69,20 +69,25 @@ export function usePlan(part) {
   // Every edit goes through here, so the "saving" status is set by the action itself.
   const commit = useCallback((update) => {
     revision.current += 1
-    setPlan(update)
+    setPlanner(update)
     setSaveState('saving')
   }, [])
 
   const edit = useCallback(
-    (change) => commit((current) => applyPlanEdit(current, change(current))),
+    (change) => commit((state) => editPlanState(state, change(state.plan))),
     [commit],
   )
 
   // Run once on request. Avoid a redundant order search and a save on no change.
   const optimizeDirections = useCallback(() => {
-    const seams = optimizeOrder(plan.seams, UNITS[plan.units], true)
-    if (seams !== plan.seams) commit((current) => ({ ...current, seams }))
-    return seams
+    const scale = UNITS[plan.units]
+    const seams = optimizeOrder(plan.seams, scale, true)
+    const comparison = compareTravel(plan.seams, seams, scale)
+    if (seams === plan.seams) {
+      setPlanner((state) => ({ ...state, comparison }))
+    } else {
+      commit(({ plan }) => ({ plan: { ...plan, seams }, comparison }))
+    }
   }, [commit, plan.seams, plan.units])
 
   const setAutoOrder = useCallback((autoOrder) => {
@@ -121,6 +126,7 @@ export function usePlan(part) {
 
   return {
     plan,
+    comparison,
     saveState,
     saveError,
     warnings,

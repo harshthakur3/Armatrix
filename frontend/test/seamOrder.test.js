@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildWeldJob, PRESETS } from '../../backend/src/weld.js'
-import { applyPlanEdit, EXACT_LIMIT, optimizeOrder, reverseSeam, travelMm, weldEnds } from '../src/lib/seamOrder.js'
+import { applyPlanEdit, compareTravel, editPlanState, EXACT_LIMIT, optimizeOrder, reverseSeam, travelMm, travelSeconds, weldEnds } from '../src/lib/seamOrder.js'
 
 const line = (id, a, b) => ({
   id, points: [[a, 0, 0], [b, 0, 0]], closed: false, params: PRESETS[0].params,
@@ -201,4 +201,48 @@ test('invalid scale and overflowing distances cannot produce an invalid route', 
   const seams = [line('A', 1, 1e308), line('B', -1e308, 0)]
   assert.equal(optimizeOrder(seams, 1, true), seams)
   assert.equal(optimizeOrder(seams, NaN, true), seams)
+})
+
+test('optimizing 300 mm to 20 mm saves 93.3% and estimates only travel between welds', () => {
+  const before = [line('A', 0, 100), line('B', 400, 120)]
+  const result = compareTravel(before, optimizeOrder(before, 1, true), 1)
+  assert.equal(result.beforeMm, 300)
+  assert.equal(result.afterMm, 20)
+  assert.equal(result.savedPercent.toFixed(1), '93.3')
+  assert.equal(result.reversals, 1)
+  assert.equal(travelSeconds(result.beforeMm, 50), 6)
+  assert.equal(travelSeconds(result.afterMm, 50), 0.4)
+  for (const speed of [undefined, null, 0, -1, NaN, Infinity]) assert.equal(travelSeconds(300, speed), null)
+})
+
+test('zero travel and an unchanged route both report zero savings', () => {
+  for (const gap of [0, 10]) {
+    const before = [line('A', 0, 10), line('B', 10 + gap, 30)]
+    assert.deepEqual(compareTravel(before, optimizeOrder(before, 1, true), 1), {
+      beforeMm: gap, afterMm: gap, savedPercent: 0, reversals: 0,
+    })
+    assert.equal(travelSeconds(gap, 2), gap / 2)
+  }
+})
+
+test('compare directions by ID after reordering and use scaled, trimmed distances', () => {
+  const a = { ...line('A', 0, 10), trim: { end_mm: 5 } }
+  const b = line('B', 12, 40)
+  const result = compareTravel([b, a], [a, reverseSeam(b)], 10)
+  assert.equal(result.reversals, 1)
+  assert.equal(result.beforeMm, 400)
+  assert.equal(result.afterMm, 305)
+})
+
+test('automatic ordering compares the edited geometry and keeps results out of saved data', () => {
+  const a = line('A', 0, 10)
+  const b = line('B', 12, 40)
+  const state = { plan: { seams: [b], autoOrder: true, units: 'cm' } }
+  const added = editPlanState(state, { seams: [b, a] })
+  assert.deepEqual(added.comparison, { beforeMm: 400, afterMm: 20, savedPercent: 95, reversals: 0 })
+  assert.deepEqual(added.plan, { ...state.plan, seams: [a, b] })
+  assert.equal(editPlanState(added, { upAxis: 'y' }).comparison, added.comparison)
+  assert.equal(editPlanState(added, { autoOrder: false }).comparison, null)
+  assert.equal(editPlanState(added, { seams: [a] }).comparison, null)
+  assert.equal(editPlanState(added, { seams: [{ ...a, trim: { start_mm: 120 } }, b] }).comparison, null)
 })
