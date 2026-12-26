@@ -72,9 +72,9 @@ function weldVisible({ start, end, path }, hidden) {
   return false
 }
 
-export function drawTravel(ctx, routes, hidden, moves = []) {
+export function drawTravel(ctx, routes, hidden, moves = [], frame) {
   // One visibility decision per weld, shared by its incoming and outgoing moves.
-  const visible = routes.map((route) => route && weldVisible(route, hidden))
+  const visible = frame ? [] : routes.map((route) => route && weldVisible(route, hidden))
   ctx.save()
   ctx.setLineDash([5, 6])
   for (let i = 1; i < routes.length; i++) {
@@ -82,6 +82,18 @@ export function drawTravel(ctx, routes, hidden, moves = []) {
     const to = routes[i]?.start
     if (!from || !to) continue
     const move = moves[i - 1]
+    if (frame) {
+      if (move?.reason && !move.detour) continue
+      const active = !frame.done && frame.step.points === move?.points
+      ctx.globalAlpha = active ? 1 : 0.35
+      ctx.setLineDash(active ? [8, 6] : [4, 7])
+      ctx.lineDashOffset = active ? -frame.distance * 0.7 : 0
+      ctx.beginPath()
+      ctx.moveTo(from.x, from.y)
+      for (const point of move?.detour?.slice(1) ?? [to]) ctx.lineTo(point.x, point.y)
+      stroke(ctx, '#80ead6', active ? 2.8 : 1.5)
+      continue
+    }
     if (move?.detour) {
       ctx.globalAlpha = 1
       ctx.beginPath()
@@ -164,7 +176,40 @@ function drawBadge(ctx, start, badge, number, selected) {
   ctx.fillText(String(number), badge.x, badge.y + 0.5, 16)
 }
 
-export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, selectedIndex, occluded, moves = [], scale = 1) {
+// Trace only the last few millimetres along the actual polyline so a
+// corner on a detour never turns into a straight cut through the part.
+function drawTrail(ctx, frame, transform, width, height, scale) {
+  const { step, segment, point, distance } = frame
+  const tail = Math.min(24, step.length / 3)
+  const p = new Vector3()
+  function project(coords) {
+    p.fromArray(coords).divideScalar(scale).applyMatrix4(transform)
+    p.x = ((1 + p.x) * width) / 2
+    p.y = ((1 - p.y) * height) / 2
+    return p.z >= -1 && p.z <= 1
+  }
+  if (!project(point)) return
+  ctx.save()
+  ctx.strokeStyle = step.kind === 'weld' ? '#ffae47' : '#80ead6'
+  ctx.lineWidth = step.kind === 'weld' ? 4.5 : 2
+  ctx.shadowBlur = step.kind === 'weld' ? 9 : 0
+  ctx.shadowColor = ctx.strokeStyle
+  ctx.beginPath()
+  ctx.moveTo(p.x, p.y)
+  for (let i = segment - 1; i >= 0; i--) {
+    const start = step.distances[i]
+    const t = (distance - tail - start) / (step.distances[i + 1] - start)
+    const a = step.points[i]
+    const b = step.points[i + 1]
+    if (!project(t > 0 ? a.map((value, axis) => value + (b[axis] - value) * t) : a)) break
+    ctx.lineTo(p.x, p.y)
+    if (t > 0) break
+  }
+  ctx.stroke()
+  ctx.restore()
+}
+
+export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, selectedIndex, occluded, moves = [], scale = 1, frame) {
   if (canvas.width !== Math.round(width * dpr)) canvas.width = Math.round(width * dpr)
   if (canvas.height !== Math.round(height * dpr)) canvas.height = Math.round(height * dpr)
   const ctx = canvas.getContext('2d')
@@ -193,7 +238,7 @@ export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, 
       const [detour] = projectRoute([{ points }], transform, width, height)
       return { ...move, detour: detour?.path }
     })
-    drawTravel(ctx, routes, hidden, projected)
+    drawTravel(ctx, routes, hidden, projected, frame)
   }
 
   // The depth-tested 3D beads provide the visible welds. A faint trace keeps
@@ -208,6 +253,7 @@ export function drawRoute(canvas, { width, height }, dpr, camera, world, welds, 
     ctx.stroke()
   }
 
+  if (frame && !frame.done) drawTrail(ctx, frame, transform, width, height, scale)
   const layout = markerLayout(width, height)
   const badges = []
   const order = routes

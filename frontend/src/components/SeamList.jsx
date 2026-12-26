@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { formatMm, formatMmValue } from '../lib/format.js'
 import { EXACT_LIMIT, travelSeconds } from '../lib/seamOrder.js'
 import { seamStats } from '../lib/weld.js'
@@ -86,10 +86,9 @@ function TravelComparison({ comparison, speed, onSpeedChange }) {
 // The plan's seams in weld order. `scale` converts file units to millimetres.
 function SeamList({
   seams, selectedId, scale, warnings, onSelect, onMove, onRemove,
-  autoOrder, onAutoOrder, onOptimizeDirections, result,
+  autoOrder, onAutoOrder, onOptimizeDirections, result, speed, setSpeed,
 }) {
   const list = useRef(null)
-  const [speed, setSpeed] = useState('')
   const selectedIndex = seams.findIndex((seam) => seam.id === selectedId)
 
   // Follow selections from the 3D view and reordering within this list only.

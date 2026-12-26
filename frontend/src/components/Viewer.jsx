@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react'
+import Torch from './Torch.jsx'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import {
   BufferGeometry,
@@ -129,7 +130,7 @@ function Drawing({ drawing, radius }) {
   )
 }
 
-function Part({ geometry, info, graph, mode, upAxis, seams, scale, selectedId, preview, drawing, onHover, onPick, onFinish, moves, routeCanvas }) {
+function Part({ geometry, info, graph, mode, upAxis, seams, scale, selectedId, preview, drawing, onHover, onPick, onFinish, moves, frame, routeCanvas }) {
   const model = useRef(null)
   const welds = useMemo(() => seams.map((seam) => weldPath(seam, scale)), [seams, scale])
   const hasWelds = welds.length > 0
@@ -143,7 +144,7 @@ function Part({ geometry, info, graph, mode, upAxis, seams, scale, selectedId, p
     if (!routeCanvas?.current || !occluded) return
     model.current.updateWorldMatrix(true, false)
     camera.updateMatrixWorld()
-    drawRoute(routeCanvas.current, size, viewport.dpr, camera, model.current.matrixWorld, welds, selectedIndex, occluded, moves, scale)
+    drawRoute(routeCanvas.current, size, viewport.dpr, camera, model.current.matrixWorld, welds, selectedIndex, occluded, moves, scale, frame)
   })
   // Feature edges come from the seam graph, so what you see is exactly what you can pick.
   const edgeLines = useMemo(() => {
@@ -211,6 +212,7 @@ function Part({ geometry, info, graph, mode, upAxis, seams, scale, selectedId, p
         )}
         {drawing ? <Drawing drawing={drawing} radius={radius} /> : null}
 
+        {frame && <Torch geometry={geometry} frame={frame} scale={scale} size={info.maxDim * .013} upAxis={upAxis} />}
         <Axes info={info} />
       </group>
     </group>
