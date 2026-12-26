@@ -31,3 +31,13 @@ test('an incomplete draft can be saved but cannot be exported', () => {
   assert.deepEqual(validatePlan(draft).errors, [])
   assert.equal(buildWeldJob({}, draft).problems[0].seam, seam.id)
 })
+
+test('pins must match the saved sequence and locks must reference existing seams', () => {
+  const seams = [seam, { ...seam, id: 'S2' }]
+  const errors = constraints => validatePlan({ ...plan, seams, constraints }).errors
+  assert.deepEqual(errors({ first: 'S1', last: 'S2', locked: ['S2'] }), [])
+  for (const invalid of [{ first: 'S2' }, { last: 'S1' }, { first: 'S1', last: 'S1' },
+    { locked: ['deleted'] }, { locked: 'S1' }, { locked: ['S1', 'S1'] }]) {
+    assert.ok(errors(invalid).length)
+  }
+})

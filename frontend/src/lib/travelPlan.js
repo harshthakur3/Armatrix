@@ -3,9 +3,9 @@ import { compareTravel, optimizeOrder } from './seamOrder.js'
 
 // Send back only ordering decisions. Parameters may have been edited while
 // the worker was searching, and must survive when the answer is applied.
-export function planTravel(seams, scale, route, mode) {
+export function planTravel(seams, scale, route, mode, constraints = {}) {
   const cost = (from, to) => route(from.end, to.start).length
-  const ordered = mode === 'inspect' ? seams : optimizeOrder(seams, scale, mode === 'directions', cost)
+  const ordered = mode === 'inspect' ? seams : optimizeOrder(seams, scale, mode === 'directions', cost, constraints)
   const originals = new Map(seams.map((seam) => [seam.id, seam]))
   const order =
     ordered === seams

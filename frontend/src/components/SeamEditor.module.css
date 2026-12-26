@@ -19,7 +19,12 @@
   cursor: pointer;
 }
 
-.reverse:hover {
+.reverse:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.reverse:hover:enabled {
   border-color: var(--signal);
   color: var(--signal);
 }

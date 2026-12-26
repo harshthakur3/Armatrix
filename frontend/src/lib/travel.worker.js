@@ -10,11 +10,11 @@ self.onmessage = ({ data }) => {
     module = data.module
     return
   }
-  const { scale, radius, seams, mode, side, upAxis } = data
+  const { scale, radius, seams, mode, side, upAxis, constraints } = data
   const config = JSON.stringify([scale, radius, side, upAxis])
   if (!router || previousConfig !== config) {
     router = createRouter(geometry, scale, radius, module, side, upAxis)
     previousConfig = config
   }
-  self.postMessage(planTravel(seams, scale, router, mode))
+  self.postMessage(planTravel(seams, scale, router, mode, constraints))
 }

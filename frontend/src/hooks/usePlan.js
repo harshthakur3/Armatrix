@@ -1,3 +1,4 @@
+import { canMove, pinConflict, reconcilePlan } from '../lib/constraints.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { geometryChanged, reverseSeam } from '../lib/seamOrder.js'
 import { useTravel } from './useTravel.js'
@@ -7,9 +8,10 @@ const DEFAULT_PLAN = { units: 'mm', upAxis: 'z', seams: [] }
 const SAVE_DELAY_MS = 600
 
 function schedule(plan, settings, mode = plan.autoOrder ? 'order' : 'inspect') {
+  const { constraints } = plan
   return {
     plan, settings, result: null,
-    request: { seams: plan.seams, units: plan.units, upAxis: plan.upAxis, settings, mode },
+    request: { seams: plan.seams, units: plan.units, upAxis: plan.upAxis, settings, mode, constraints },
   }
 }
 
@@ -23,9 +25,11 @@ export function usePlan(part, geometry, module) {
     const initial = { ...DEFAULT_PLAN, autoOrder: !part.plan?.seams?.length, ...part.plan }
     // Retire the old switch without changing previously saved weld paths.
     delete initial.autoDirection
-    return schedule(initial, { radius: '0', margin: '0', side: '' }, 'inspect')
+    initial.constraints ??= { locked: [], first: null, last: null }
+    return schedule(reconcilePlan(initial), { radius: '0', margin: '0', side: '' }, 'inspect')
   })
   const [saveState, setSaveState] = useState('saved') // 'saved' | 'saving' | 'error' | 'conflict'
+  const [pinError, setPinError] = useState(null)
   const [saveError, setSaveError] = useState(null)
   const [warnings, setWarnings] = useState([]) // [{ seam, message }]
   const ordering = Boolean(geometry && request && request.mode !== 'inspect')
@@ -85,7 +89,10 @@ export function usePlan(part, geometry, module) {
 
   const edit = useCallback(
     (change) => commit((state) => {
-      const next = { ...state.plan, ...change(state.plan) }
+      let next = { ...state.plan, ...change(state.plan) }
+      if (next.constraints !== state.plan.constraints || next.seams.length !== state.plan.seams.length) {
+        next = reconcilePlan(next)
+      }
       if (next.upAxis !== state.plan.upAxis && state.settings.side) {
         return schedule(next, state.settings)
       }
@@ -104,7 +111,8 @@ export function usePlan(part, geometry, module) {
         const seams = answer.order.map(({ id, reversed }) => reversed ? reverseSeam(byId.get(id)) : byId.get(id))
         plan = { ...plan, seams }
       }
-      return { ...state, plan, request: null, result: answer }
+      const result = { ...answer, mode: completed.mode }
+      return { ...state, plan, request: null, result }
     }
     if (answer.order) commit(apply)
     else setPlanner(apply)
@@ -122,9 +130,30 @@ export function usePlan(part, geometry, module) {
   }, [edit, plan.autoOrder])
   const setUnits = useCallback((units) => edit(() => ({ units })), [edit])
   const setUpAxis = useCallback((upAxis) => edit(() => ({ upAxis })), [edit])
+  const setConstraint = useCallback((id, action) => {
+    const error = action === 'locked' ? null : pinConflict(plan.constraints, id, action)
+    setPinError(error)
+    if (error) return
+    edit((current) => {
+      const constraints = { ...current.constraints }
+      if (action === 'locked') {
+        const { locked } = constraints
+        constraints.locked = locked.includes(id) ? locked.filter(key => key !== id) : [...locked, id]
+      } else if (action) {
+        constraints[action] = id
+      } else {
+        if (constraints.first === id) constraints.first = null
+        if (constraints.last === id) constraints.last = null
+      }
+      return { constraints }
+    })
+  }, [edit, plan.constraints])
   const addSeams = useCallback((added) => edit(({ seams }) => ({ seams: [...seams, ...added] })), [edit])
   const removeSeam = useCallback(
-    (id) => edit(({ seams }) => ({ seams: seams.filter((seam) => seam.id !== id) })),
+    (id) => {
+      setPinError(null)
+      edit(({ seams }) => ({ seams: seams.filter((seam) => seam.id !== id) }))
+    },
     [edit],
   )
   // Merges `changes` (e.g. { params } or { trim }) into one seam.
@@ -140,16 +169,20 @@ export function usePlan(part, geometry, module) {
   // Weld order is the list order; move a seam one place earlier (-1) or later (+1).
   const moveSeam = useCallback(
     (id, step) =>
-      edit(({ seams }) => {
+      edit(({ seams, constraints }) => {
         const from = seams.findIndex((seam) => seam.id === id)
         const to = from + step
-        if (to < 0 || to >= seams.length) return {}
+        if (!canMove(seams, constraints, from, step)) return {}
         const next = [...seams]
         ;[next[from], next[to]] = [next[to], next[from]]
         return { seams: next }
       }),
     [edit],
   )
+  const { first, last } = plan.constraints
+  const constraintError = first && first === last
+    ? `Unpin ${first} before continuing. A seam cannot be both first and last.`
+    : pinError
 
   return {
     plan,
@@ -159,8 +192,11 @@ export function usePlan(part, geometry, module) {
     saveState,
     saveError,
     warnings,
+    constraintError,
+    setConstraint,
     setAutoOrder,
     optimizeDirections,
+    optimizingDirections: request?.mode === 'directions',
     setUnits,
     setUpAxis,
     addSeams,

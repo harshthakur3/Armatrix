@@ -105,6 +105,21 @@ function validatePlan(plan) {
     }
   })
 
+  if (plan.constraints != null) {
+    const { first, last, locked = [] } = plan.constraints
+    if (typeof plan.constraints !== 'object' || Array.isArray(plan.constraints)) {
+      fail('constraints', 'Expected a seam constraints object.')
+    } else if (first != null && first === last) {
+      fail('constraints', 'A seam cannot be pinned both first and last.')
+    } else {
+      if (first != null && first !== plan.seams[0]?.id) fail('constraints.first', 'The first pin must match the first seam.')
+      if (last != null && last !== plan.seams.at(-1)?.id) fail('constraints.last', 'The last pin must match the last seam.')
+      if (!Array.isArray(locked) || locked.some(id => !ids.has(id)) || new Set(locked).size !== locked.length) {
+        fail('constraints.locked', 'Direction locks must reference distinct seams in this plan.')
+      }
+    }
+  }
+
   return { errors, warnings }
 }
 
