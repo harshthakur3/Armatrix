@@ -1,3 +1,4 @@
+import { placePins, reconcilePlan } from './constraints.js'
 import { weldPath } from './seams.js'
 
 export const UNITS = { mm: 1, cm: 10, m: 1000, in: 25.4 }
@@ -59,11 +60,17 @@ function better(cost, flips, bestCost, bestFlips) {
 // Held-Karp for an open route. Each bit represents one physical seam, while
 // the final state records both the seam and its direction. Taking either
 // direction consumes the same bit, so a weld can never be scheduled twice.
-function shortestPath(choices, transition) {
+function shortestPath(choices, transition, constraints) {
   const states = choices.flat()
   const n = states.length
   const bits = states.map((state) => 1 << state.index)
-  const costs = states.map((from) => states.map((to) => from.index === to.index ? Infinity : transition(from, to)))
+  // An open route cannot enter the pinned start or leave the pinned end.
+  const costs = states.map(from => states.map(to => {
+    if (from.index === to.index ||
+        (constraints.first && to.index === 0) ||
+        (constraints.last && from.index === choices.length - 1)) return Infinity
+    return transition(from, to)
+  }))
   const full = (1 << choices.length) - 1
   const best = new Float64Array((full + 1) * n).fill(Infinity)
   const parent = new Int8Array(best.length)
@@ -80,6 +87,7 @@ function shortestPath(choices, transition) {
       if (!(mask & bits[last])) continue
       const current = mask * n + last
       const cost = best[current]
+      if (!Number.isFinite(cost)) continue
       for (let next = 0; next < n; next++) {
         if (mask & bits[next]) continue
         const index = (mask | bits[next]) * n + next
@@ -132,12 +140,13 @@ function orient(sequence, transition) {
 
 // For larger jobs, try the current sequence and nearest-neighbour sequences
 // from several starts. Re-optimize directions along each candidate.
-function greedyPath(choices, transition) {
+function greedyPath(choices, transition, constraints) {
   let best = orient(choices, transition)
   const n = choices.length
-  const trials = Math.min(n, Math.max(2, Math.floor(GREEDY_BUDGET / n ** 2)))
+  const starts = constraints.last ? n - 1 : n
+  const trials = constraints.first ? 1 : Math.min(starts, Math.max(2, Math.floor(GREEDY_BUDGET / n ** 2)))
   for (let i = 0; i < trials && best.cost > 0; i++) {
-    const start = Math.round(i * (n - 1) / (trials - 1))
+    const start = trials === 1 ? 0 : Math.round(i * (starts - 1) / (trials - 1))
     for (const first of choices[start]) {
       const remaining = new Set(choices)
       remaining.delete(choices[start])
@@ -147,6 +156,7 @@ function greedyPath(choices, transition) {
         let nearest = null
         let cost = Infinity
         for (const options of remaining) {
+          if (constraints.last && options === choices[n - 1] && remaining.size > 1) continue
           for (const option of options) {
             const d = transition(last, option)
             if (!nearest || d < cost) {
@@ -171,7 +181,10 @@ function greedyPath(choices, transition) {
   return route.reverse()
 }
 
-export function optimizeOrder(seams, scale, allowReversal = false, transition = gap) {
+export function optimizeOrder(seams, scale, allowReversal = false, transition = gap, constraints = {}) {
+  if (constraints.first && constraints.first === constraints.last) return seams
+  seams = placePins(seams, constraints)
+  const locked = new Set(constraints.locked)
   if (seams.length < 2) return seams
   const choices = []
   for (const [index, seam] of seams.entries()) {
@@ -179,7 +192,7 @@ export function optimizeOrder(seams, scale, allowReversal = false, transition = 
     if (!ends) return seams
     const options = [{ index, ...ends }]
     // A loop returns to its fixed entry point. Reversing it cannot save travel.
-    if (allowReversal && !seam.closed) {
+    if (allowReversal && !seam.closed && !locked.has(seam.id)) {
       options.push({ index, start: ends.end, end: ends.start, reversed: true })
     }
     choices.push(options)
@@ -188,7 +201,9 @@ export function optimizeOrder(seams, scale, allowReversal = false, transition = 
   // An unavailable edge can be replaced. Overflow in the legacy Euclidean
   // metric is invalid input and must never cause an edit.
   if ((transition === gap && !Number.isFinite(initial)) || Number.isNaN(initial) || initial === 0) return seams
-  const route = choices.length <= EXACT_LIMIT ? shortestPath(choices, transition) : greedyPath(choices, transition)
+  const route = choices.length <= EXACT_LIMIT
+    ? shortestPath(choices, transition, constraints)
+    : greedyPath(choices, transition, constraints)
   if (!route || distance(route, transition) >= initial - EPSILON_MM) return seams
   return route.map(({ index, reversed }) => reversed ? reverseSeam(seams[index]) : seams[index])
 }
@@ -223,7 +238,8 @@ export function travelSeconds(distanceMm, speedMmS) {
 
 // Process parameter edits leave the transition graph unchanged.
 export function geometryChanged(plan, next) {
-  return next.autoOrder !== plan.autoOrder ||
+  return next.constraints !== plan.constraints ||
+    next.autoOrder !== plan.autoOrder ||
     next.units !== plan.units ||
     next.seams.length !== plan.seams.length ||
     next.seams.some((seam, i) => {
@@ -233,12 +249,15 @@ export function geometryChanged(plan, next) {
 }
 
 export function editPlanState({ plan, comparison }, changes) {
-  const next = { ...plan, ...changes }
+  let next = { ...plan, ...changes }
+  if (changes.constraints || next.seams.length !== plan.seams.length) {
+    next = reconcilePlan(next)
+  }
   if (!next.autoOrder) return { plan: next, comparison: null }
   if (!geometryChanged(plan, next)) return { plan: next, comparison }
 
   const scale = UNITS[next.units]
-  const seams = optimizeOrder(next.seams, scale)
+  const seams = optimizeOrder(next.seams, scale, false, gap, next.constraints)
   return { plan: { ...next, seams }, comparison: compareTravel(next.seams, seams, scale) }
 }
 

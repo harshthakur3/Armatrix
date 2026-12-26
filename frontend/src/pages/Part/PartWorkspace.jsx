@@ -88,6 +88,8 @@ export default function PartWorkspace({ part }) {
     saveState,
     saveError,
     warnings,
+    constraintError,
+    setConstraint,
     setUnits,
     setUpAxis,
     addSeams,
@@ -97,6 +99,7 @@ export default function PartWorkspace({ part }) {
     moveSeam,
     setAutoOrder,
     optimizeDirections,
+    optimizingDirections,
   } = usePlan(part, stl.geometry, engine)
   const info = useMemo(() => (stl.geometry ? describeGeometry(stl.geometry) : null), [stl.geometry])
 
@@ -380,12 +383,6 @@ export default function PartWorkspace({ part }) {
             </div>
           </div>
           <ExportButton part={part} saved={saveState === 'saved'} />
-          {plan.seams.length > 0 && <>
-            {plan.seams.length > 1 && !result?.comparison && <label className={styles.field}>
-              <span className="label">Non-welding speed (mm/s)</span>
-              <input type="number" min="0" step="any" value={speed} onChange={event=>setSpeed(event.target.value)}/>
-            </label>}
-          </>}
         </div>
 
         <div className={`${styles.block} ${styles.sequence}`}>
@@ -421,7 +418,11 @@ export default function PartWorkspace({ part }) {
             autoOrder={plan.autoOrder}
             onAutoOrder={setAutoOrder}
             onOptimizeDirections={optimizeDirections}
+            optimizingDirections={optimizingDirections}
             result={result}
+            constraints={plan.constraints}
+            onConstraint={setConstraint}
+            constraintError={constraintError}
             onMove={moveSeam}
             onRemove={deleteSeam}
           />
@@ -433,6 +434,7 @@ export default function PartWorkspace({ part }) {
           <div className={styles.block}>
             <SeamEditor
               seam={selectedSeam}
+              directionLocked={plan.constraints.locked.includes(selectedSeam.id)}
               seamCount={plan.seams.length}
               scale={scale}
               presets={presets}

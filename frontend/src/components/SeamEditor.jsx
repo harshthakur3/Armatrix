@@ -40,7 +40,7 @@ function NumberField({ label, unit, value, step, onChange }) {
 }
 
 // Everything that defines how one seam is welded. `scale` converts file units to mm.
-export default function SeamEditor({ seam, seamCount, scale, presets, warnings, onChange, onApplyToAll }) {
+export default function SeamEditor({ seam, directionLocked, seamCount, scale, presets, warnings, onChange, onApplyToAll }) {
   const params = seam.params ?? {}
   // After "apply to all", the button confirms how many seams changed, then resets after 2 s.
   const [appliedTo, setAppliedTo] = useState(0)
@@ -66,7 +66,13 @@ export default function SeamEditor({ seam, seamCount, scale, presets, warnings, 
     <div className={styles.editor}>
       <div className={styles.head}>
         <h3 className="label marked">{seam.id}</h3>
-        <button type="button" className={`label ${styles.reverse}`} onClick={() => onChange(reverseSeam(seam))}>
+        <button
+          type="button"
+          className={`label ${styles.reverse}`}
+          disabled={directionLocked}
+          title={directionLocked ? 'Unlock direction in the seam list to reverse' : 'Reverse direction'}
+          onClick={() => onChange(reverseSeam(seam))}
+        >
           ⇄ Reverse
         </button>
       </div>
