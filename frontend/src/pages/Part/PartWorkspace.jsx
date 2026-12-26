@@ -2,6 +2,9 @@ import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef
 import { Link } from 'react-router'
 import engineUrl from '../../lib/armvector.wasm?url'
 import Clearance from '../../components/Clearance.jsx'
+import { usePlayback } from '../../hooks/usePlayback.js'
+import { SimulationPanel, Transport } from '../../components/Simulation.jsx'
+import { buildTimeline } from '../../lib/simulation.js'
 import ExportButton from '../../components/ExportButton.jsx'
 import SeamEditor from '../../components/SeamEditor.jsx'
 import SeamList from '../../components/SeamList.jsx'
@@ -104,7 +107,14 @@ export default function PartWorkspace({ part }) {
   )
 
   const [mode, setMode] = useState('edges')
-  const [showRoute, setShowRoute] = useState(true)
+  const [speed, setSpeed] = useState('50')
+  const [simulation, setSimulation] = useState(null)
+  const player = usePlayback(simulation)
+  function exitSimulation() {
+    player.seek(0)
+    setSimulation(null)
+  }
+  const [showRoute, setShowRoute] = useState(false)
   const routeCanvas = useRef(null)
   const routeVisible = showRoute && plan.seams.length > 0
   const [tool, setTool] = useState('pick')
@@ -143,11 +153,13 @@ export default function PartWorkspace({ part }) {
   const snap = (sample) => snapPoint(graph, sample.point, sample.pixel * PICK_PIXELS)
 
   function handleHover(sample) {
+    if (simulation) return
     if (tool === 'draw') return setCursor(sample ? snap(sample) : null)
     setHover(locate(sample))
   }
 
   function handlePick(sample) {
+    if (simulation) return
     if (tool === 'draw') {
       const { point } = snap(sample)
       // A double-click lands two clicks on the same spot; keep only one point.
@@ -166,6 +178,7 @@ export default function PartWorkspace({ part }) {
 
   // Turns the drawn points into a seam (needs at least two points).
   function finishDraft() {
+    if (simulation) return
     if (draft.length < 2) return
     const id = nextSeamId(plan.seams)
     addSeams([withDefaults({ id, points: draft, closed: false })])
@@ -182,6 +195,14 @@ export default function PartWorkspace({ part }) {
 
   // An Effect Event always sees the latest state, so the listener is attached only once.
   const onKeyDown = useEffectEvent((event) => {
+    if (simulation) {
+      if (event.key === 'Escape') exitSimulation()
+      if (event.code === 'Space' && !(event.target instanceof Element && event.target.closest('button, input, select, a'))) {
+        event.preventDefault()
+        if (!event.repeat) player.toggle()
+      }
+      return
+    }
     if (event.ctrlKey || event.metaKey || event.altKey) return
     if (event.target instanceof Element && event.target.closest('input, select, textarea')) return
     const key = event.key
@@ -210,6 +231,16 @@ export default function PartWorkspace({ part }) {
 
   const scale = UNITS[plan.units]
   const moves = result?.moves ?? []
+  const timeline = useMemo(() => buildTimeline(plan.seams, scale, result?.moves, Number(speed)), [plan.seams, scale, result, speed])
+  const [showSimulationError, setShowSimulationError] = useState(false)
+  function simulate() {
+    if (timeline.error) return setShowSimulationError(true)
+    setHover(null)
+    setShowSimulationError(false)
+    if (window.matchMedia('(max-width: 900px)').matches) window.scrollTo(0, 0)
+    setSimulation(timeline)
+    player.restart()
+  }
   const looksTooSmall = info !== null && plan.units === 'mm' && info.maxDim < 10
 
   let status = info ? `${info.triangles.toLocaleString()} triangles · Grid ${formatMm(info.gridCell * scale)}` : ''
@@ -233,9 +264,11 @@ export default function PartWorkspace({ part }) {
     <div className={styles.workspace}>
       <section
         className={styles.viewport}
+        data-playing={simulation ? 'true' : undefined}
         aria-label="3D viewport"
-        data-picking={tool === 'draw' || hoveredId || preview ? 'true' : undefined}
+        data-picking={!simulation && (tool === 'draw' || hoveredId || preview) ? 'true' : undefined}
       >
+        <div className={styles.stage}>
         {stl.status === 'ready' ? (
           <Suspense fallback={<p className={`label ${styles.overlay}`}>[ Preparing viewer ]</p>}>
             <Viewer
@@ -249,13 +282,14 @@ export default function PartWorkspace({ part }) {
               moves={moves}
               routeCanvas={routeVisible ? routeCanvas : null}
               scale={scale}
-              selectedId={selectedId}
+              frame={player.frame}
+              selectedId={simulation ? player.frame.step.id : selectedId}
               preview={preview}
-              drawing={tool === 'draw' ? { points: draft, cursor } : null}
+              drawing={!simulation && tool === 'draw' ? { points: draft, cursor } : null}
               onHover={handleHover}
               onPick={handlePick}
               onFinish={finishDraft}
-              onMiss={() => setSelectedId(null)}
+              onMiss={() => !simulation && setSelectedId(null)}
             />
           </Suspense>
         ) : null}
@@ -284,27 +318,39 @@ export default function PartWorkspace({ part }) {
             {routeVisible && <canvas ref={routeCanvas} className={styles.routeCanvas} aria-hidden="true" />}
             <div className={styles.toolbar}>
               <div className={styles.toolGroup}>
-                <Segmented label="Seam tool" options={TOOLS} value={tool} onChange={switchTool} />
+                {!simulation && <Segmented label="Seam tool" options={TOOLS} value={tool} onChange={switchTool} />}
                 <Segmented label="Camera view" options={VIEWS} onChange={setView} />
               </div>
               <div className={styles.toolGroup}>
                 <Segmented label="Display mode" options={MODES} value={mode} onChange={setMode} />
-                <button
-                  type="button"
-                  className={`label ${styles.routeButton}`}
-                  aria-pressed={showRoute}
-                  title="Weld route · circle starts, square ends, teal direct travel, amber detour, red unavailable"
-                  onClick={() => setShowRoute((visible) => !visible)}
-                >
-                  <svg width="28" height="14" viewBox="0 0 28 14" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-                    <circle cx="4" cy="10" r="2.5" />
-                    <path d="M7 10h5l4-6h5M13 3l3 1 1 3" />
-                    <rect x="22" y="1.5" width="5" height="5" />
-                  </svg>
-                  Route
-                </button>
+                <div className={styles.routeActions}>
+                  <button
+                    type="button"
+                    className={`label ${styles.routeButton}`}
+                    aria-pressed={showRoute}
+                    title={simulation ? 'Toggle route overlay' : 'Weld route · circle starts, square ends, teal direct travel, amber detour, red unavailable'}
+                    onClick={() => setShowRoute((visible) => !visible)}
+                  >
+                    <svg width="28" height="14" viewBox="0 0 28 14" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                      <circle cx="4" cy="10" r="2.5" />
+                      <path d="M7 10h5l4-6h5M13 3l3 1 1 3" />
+                      <rect x="22" y="1.5" width="5" height="5" />
+                    </svg>
+                    Route
+                  </button>
+                  {routeVisible && !simulation && (
+                    <button type="button" className={`label ${styles.simulate}`} disabled={!result} onClick={simulate}>
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 1l11 7-11 7z"/></svg>
+                      Simulate
+                    </button>
+                  )}
+                </div>
+                {routeVisible && showSimulationError && timeline.error && (
+                  <p role="alert" className="callout">{timeline.error}</p>
+                )}
               </div>
             </div>
+            {!simulation && <>
             <p className={`label ${styles.status}`}>{status}</p>
             <ul className={`label ${styles.legend}`} aria-label="Axis colours">
               {AXES.map((axis) => (
@@ -313,11 +359,15 @@ export default function PartWorkspace({ part }) {
                 </li>
               ))}
             </ul>
+            </>}
           </>
         ) : null}
+        </div>
+        {simulation && <Transport player={player}/>}
       </section>
 
-      <aside className={styles.inspector}>
+      <aside key={simulation ? 'preview' : 'edit'} className={styles.inspector}>
+        {simulation ? <SimulationPanel name={part.name} player={player} exit={exitSimulation} speed={speed}/> : <>
         <div className={styles.block}>
           <Link to="/parts" className={`label ${styles.back}`}>
             ← All parts
@@ -330,6 +380,12 @@ export default function PartWorkspace({ part }) {
             </div>
           </div>
           <ExportButton part={part} saved={saveState === 'saved'} />
+          {plan.seams.length > 0 && <>
+            {plan.seams.length > 1 && !result?.comparison && <label className={styles.field}>
+              <span className="label">Non-welding speed (mm/s)</span>
+              <input type="number" min="0" step="any" value={speed} onChange={event=>setSpeed(event.target.value)}/>
+            </label>}
+          </>}
         </div>
 
         <div className={`${styles.block} ${styles.sequence}`}>
@@ -355,6 +411,8 @@ export default function PartWorkspace({ part }) {
             <p className="callout">This mesh is too dense for edge picking (over {MAX_EDGE_TRIANGLES.toLocaleString()} triangles).</p>
           ) : null}
           <SeamList
+            speed={speed}
+            setSpeed={setSpeed}
             seams={plan.seams}
             selectedId={selectedId}
             scale={scale}
@@ -442,6 +500,7 @@ export default function PartWorkspace({ part }) {
             ))}
           </dl>
         </div>
+        </>}
       </aside>
     </div>
   )
