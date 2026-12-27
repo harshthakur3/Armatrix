@@ -98,6 +98,9 @@ export default function PartWorkspace({ part }) {
     applyParamsToAll,
     moveSeam,
     setAutoOrder,
+    canUndo,
+    canRedo,
+    navigateHistory,
     optimizeDirections,
     optimizingDirections,
   } = usePlan(part, stl.geometry, engine)
@@ -196,7 +199,15 @@ export default function PartWorkspace({ part }) {
     setHover(null)
   }
 
-  // An Effect Event always sees the latest state, so the listener is attached only once.
+  function changeHistory(direction) {
+    if (direction === 'undo' ? !canUndo : !canRedo) return
+    navigateHistory(direction)
+    setSelectedId(null)
+    setHover(null)
+    setCursor(null)
+  }
+
+  // The listener reads the latest plan and selection without reattaching.
   const onKeyDown = useEffectEvent((event) => {
     if (simulation) {
       if (event.key === 'Escape') exitSimulation()
@@ -206,8 +217,16 @@ export default function PartWorkspace({ part }) {
       }
       return
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) return
-    if (event.target instanceof Element && event.target.closest('input, select, textarea')) return
+    if (event.defaultPrevented || event.altKey) return
+    if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return
+    if (event.ctrlKey || event.metaKey) {
+      const key = event.key.toLowerCase()
+      if (key === 'z' || (key === 'y' && event.ctrlKey && !event.shiftKey)) {
+        event.preventDefault()
+        changeHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo')
+      }
+      return
+    }
     const key = event.key
 
     if (draft.length > 0) {
@@ -322,6 +341,14 @@ export default function PartWorkspace({ part }) {
             <div className={styles.toolbar}>
               <div className={styles.toolGroup}>
                 {!simulation && <Segmented label="Seam tool" options={TOOLS} value={tool} onChange={switchTool} />}
+                {!simulation && (
+                  <div className={styles.history} role="group" aria-label="Weld plan history">
+                    <button type="button" aria-label="Undo" title="Undo (Ctrl / ⌘ Z)" disabled={!canUndo}
+                      onClick={() => changeHistory('undo')}>↶</button>
+                    <button type="button" aria-label="Redo" title="Redo (Ctrl Y or Ctrl / ⌘ Shift Z)" disabled={!canRedo}
+                      onClick={() => changeHistory('redo')}>↷</button>
+                  </div>
+                )}
                 <Segmented label="Camera view" options={VIEWS} onChange={setView} />
               </div>
               <div className={styles.toolGroup}>

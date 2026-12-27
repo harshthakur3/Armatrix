@@ -1,3 +1,4 @@
+import { remember, restore } from '../lib/planHistory.js'
 import { canMove, pinConflict, reconcilePlan } from '../lib/constraints.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { geometryChanged, reverseSeam } from '../lib/seamOrder.js'
@@ -7,10 +8,10 @@ import { savePlan, validatePlan } from '../lib/parts.js'
 const DEFAULT_PLAN = { units: 'mm', upAxis: 'z', seams: [] }
 const SAVE_DELAY_MS = 600
 
-function schedule(plan, settings, mode = plan.autoOrder ? 'order' : 'inspect') {
+function schedule(state, plan, settings, mode = plan.autoOrder ? 'order' : 'inspect') {
   const { constraints } = plan
   return {
-    plan, settings, result: null,
+    ...state, plan, settings, result: null,
     request: { seams: plan.seams, units: plan.units, upAxis: plan.upAxis, settings, mode, constraints },
   }
 }
@@ -21,12 +22,14 @@ function schedule(plan, settings, mode = plan.autoOrder ? 'order' : 'inspect') {
  * Mount with key={part.id} so switching parts starts from that part's saved plan.
  */
 export function usePlan(part, geometry, module) {
-  const [{ plan, settings, request, result }, setPlanner] = useState(() => {
+  const [{ plan, settings, request, result, past, future }, setPlanner] = useState(() => {
     const initial = { ...DEFAULT_PLAN, autoOrder: !part.plan?.seams?.length, ...part.plan }
     // Retire the old switch without changing previously saved weld paths.
     delete initial.autoDirection
     initial.constraints ??= { locked: [], first: null, last: null }
-    return schedule(reconcilePlan(initial), { radius: '0', margin: '0', side: '' }, 'inspect')
+    const history = { past: [], future: [], recordOptimization: false }
+    const settings = { radius: '0', margin: '0', side: '' }
+    return schedule(history, reconcilePlan(initial), settings, 'inspect')
   })
   const [saveState, setSaveState] = useState('saved') // 'saved' | 'saving' | 'error' | 'conflict'
   const [pinError, setPinError] = useState(null)
@@ -37,6 +40,7 @@ export function usePlan(part, geometry, module) {
   // The version (updated_at) this window last saw; each save must match it or the API says 409.
   const version = useRef(part.updated_at)
   const revision = useRef(0)
+  const saving = useRef(false)
   const saveQueue = useRef(Promise.resolve())
   const mounted = useRef(false)
 
@@ -48,8 +52,10 @@ export function usePlan(part, geometry, module) {
   useEffect(() => {
     if (ordering) return
     const editedRevision = revision.current
-    // Just opened: nothing to save, but ask the API for warnings straight away.
-    if (plan === savedPlan.current) {
+    // Only a confirmed snapshot can skip a write when Undo restores it.
+    if (plan === savedPlan.current && !saving.current) {
+      setSaveState('saved')
+      setSaveError(null)
       validatePlan(plan).then((result) => {
         if (mounted.current && revision.current === editedRevision) setWarnings(result.warnings)
       }, () => {})
@@ -61,6 +67,7 @@ export function usePlan(part, geometry, module) {
       saveQueue.current = saveQueue.current.then(async () => {
         if (!mounted.current || revision.current !== editedRevision) return
         try {
+          saving.current = true
           const result = await savePlan(part.id, plan, version.current)
           savedPlan.current = plan
           version.current = result.updated_at
@@ -70,10 +77,19 @@ export function usePlan(part, geometry, module) {
           setSaveError(null)
           setSaveState('saved')
         } catch (err) {
-          if (!mounted.current || revision.current !== editedRevision) return
+          if (!mounted.current) return
+          // A 409 invalidates the saved snapshot even if Undo ran during the request.
+          if (err.status === 409) {
+            savedPlan.current = null
+            setSaveError(err.message)
+            setSaveState('conflict')
+            return
+          }
+          if (revision.current !== editedRevision || savedPlan.current === null) return
           setSaveError(err.message)
-          // 409: saved from another window since this one opened. Nothing was overwritten.
-          setSaveState(err.status === 409 ? 'conflict' : 'error')
+          setSaveState('error')
+        } finally {
+          saving.current = false
         }
       })
     }, SAVE_DELAY_MS)
@@ -84,19 +100,23 @@ export function usePlan(part, geometry, module) {
   const commit = useCallback((update) => {
     revision.current += 1
     setPlanner(update)
-    setSaveState('saving')
+    setSaveState(current => current === 'conflict' ? current : 'saving')
   }, [])
 
   const edit = useCallback(
     (change) => commit((state) => {
-      let next = { ...state.plan, ...change(state.plan) }
+      const changes = change(state.plan)
+      if (!Object.keys(changes).length) return state
+      let next = { ...state.plan, ...changes }
+      const edited = { ...state, ...remember(state) }
       if (next.constraints !== state.plan.constraints || next.seams.length !== state.plan.seams.length) {
         next = reconcilePlan(next)
       }
-      if (next.upAxis !== state.plan.upAxis && state.settings.side) {
-        return schedule(next, state.settings)
+      if (geometryChanged(state.plan, next) || (next.upAxis !== state.plan.upAxis && state.settings.side)) {
+        return schedule({ ...edited, recordOptimization: false }, next, state.settings)
       }
-      return geometryChanged(state.plan, next) ? schedule(next, state.settings) : { ...state, plan: next }
+      // Parameter edits leave a running direction search intact, including its own undo step.
+      return { ...edited, plan: next }
     }),
     [commit],
   )
@@ -112,17 +132,31 @@ export function usePlan(part, geometry, module) {
         plan = { ...plan, seams }
       }
       const result = { ...answer, mode: completed.mode }
-      return { ...state, plan, request: null, result }
+      // An automatic reorder belongs to the edit that started it.
+      const history = answer.order && state.recordOptimization ? remember(state) : {}
+      return { ...state, ...history, plan, request: null, result, recordOptimization: false }
     }
     if (answer.order) commit(apply)
     else setPlanner(apply)
   })
 
+  const navigateHistory = useCallback((direction) => {
+    setPinError(null)
+    commit(state => {
+      const restored = restore(state, direction)
+      // Recheck travel without reordering the restored sequence.
+      return schedule({ ...state, ...restored, recordOptimization: false }, restored.plan, state.settings, 'inspect')
+    })
+  }, [commit])
+
   const optimizeDirections = useCallback(() => {
-    setPlanner((state) => schedule(state.plan, state.settings, 'directions'))
+    setPlanner((state) => schedule({ ...state, recordOptimization: true }, state.plan, state.settings, 'directions'))
   }, [])
   const setSettings = useCallback((settings) => {
-    setPlanner((state) => schedule(state.plan, settings))
+    setPlanner((state) => {
+      const recordOptimization = !state.request || state.recordOptimization
+      return schedule({ ...state, recordOptimization }, state.plan, settings)
+    })
   }, [])
 
   const setAutoOrder = useCallback((autoOrder) => {
@@ -195,6 +229,9 @@ export function usePlan(part, geometry, module) {
     constraintError,
     setConstraint,
     setAutoOrder,
+    canUndo: past.length > 0,
+    canRedo: future.length > 0,
+    navigateHistory,
     optimizeDirections,
     optimizingDirections: request?.mode === 'directions',
     setUnits,

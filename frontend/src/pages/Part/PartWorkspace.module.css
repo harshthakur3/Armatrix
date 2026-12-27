@@ -80,6 +80,35 @@
   gap: 8px;
 }
 
+.history {
+  display: flex;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: rgb(3 5 0 / 0.82);
+}
+
+.history button {
+  width: 34px;
+  min-height: 32px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font: 22px/1 var(--font-transmit);
+  cursor: pointer;
+}
+
+.history button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.history button:enabled:hover {
+  background: var(--color-revolution-green);
+  color: var(--signal);
+}
+
 .routeCanvas {
   position: absolute;
   inset: 0;
