@@ -328,6 +328,47 @@ test('undo during a pending save sends the restored plan with the updated versio
   expect(errors).toEqual([])
 })
 
+for (const timing of ['before', 'after']) {
+  test(`a 409 ${timing} Undo keeps the conflict until a successful save`, async ({ page }) => {
+    const { part, errors } = await openFixture(page)
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    const writes = []
+    await page.route('**/api/parts/*/plan', async route => {
+      writes.push(route.request().postDataJSON())
+      if (writes.length === 1) {
+        if (timing === 'after') await pending
+        return route.fulfill({ status: 409, json: { error: { message: 'Changed in another window' } } })
+      }
+      if (writes.length === 2) return route.fulfill({ status: 503, json: {} })
+      return route.fulfill({ json: { warnings: [], updated_at: '2026-01-02' } })
+    })
+    const reload = page.getByRole('button', { name: 'Reload latest' })
+    await page.getByLabel('Delete A').click()
+    await expect.poll(() => writes.length).toBe(1)
+    if (timing === 'before') await expect(reload).toBeVisible()
+    await page.getByRole('button', { name: 'Undo', exact: true }).click()
+    release()
+    await expect.poll(() => writes.length).toBe(2)
+    expect(writes[1].seams).toEqual(part.plan.seams)
+    await expect(reload).toBeVisible()
+    await page.getByRole('button', { name: 'Redo', exact: true }).click()
+    await expect(reload).toBeVisible()
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+    await expect(reload).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+}
+
+test('Undo before autosave skips a write for a confirmed snapshot', async ({ page }) => {
+  const { saves } = await openFixture(page)
+  await page.getByLabel('Delete A').click()
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await expect(page.getByText(/A → B .*Detour/)).toBeVisible()
+  expect(saves).toHaveLength(0)
+})
+
 test('a completed path is one undoable seam addition', async ({ page }) => {
   const { errors } = await openFixture(page)
   const button = name => page.getByRole('button', { name, exact: true })

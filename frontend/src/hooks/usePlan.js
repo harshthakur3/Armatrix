@@ -52,7 +52,7 @@ export function usePlan(part, geometry, module) {
   useEffect(() => {
     if (ordering) return
     const editedRevision = revision.current
-    // Just opened: nothing to save, but ask the API for warnings straight away.
+    // Only a confirmed snapshot can skip a write when Undo restores it.
     if (plan === savedPlan.current && !saving.current) {
       setSaveState('saved')
       setSaveError(null)
@@ -77,10 +77,17 @@ export function usePlan(part, geometry, module) {
           setSaveError(null)
           setSaveState('saved')
         } catch (err) {
-          if (!mounted.current || revision.current !== editedRevision) return
+          if (!mounted.current) return
+          // A 409 invalidates the saved snapshot even if Undo ran during the request.
+          if (err.status === 409) {
+            savedPlan.current = null
+            setSaveError(err.message)
+            setSaveState('conflict')
+            return
+          }
+          if (revision.current !== editedRevision || savedPlan.current === null) return
           setSaveError(err.message)
-          // 409: saved from another window since this one opened. Nothing was overwritten.
-          setSaveState(err.status === 409 ? 'conflict' : 'error')
+          setSaveState('error')
         } finally {
           saving.current = false
         }
@@ -93,7 +100,7 @@ export function usePlan(part, geometry, module) {
   const commit = useCallback((update) => {
     revision.current += 1
     setPlanner(update)
-    setSaveState('saving')
+    setSaveState(current => current === 'conflict' ? current : 'saving')
   }, [])
 
   const edit = useCallback(
